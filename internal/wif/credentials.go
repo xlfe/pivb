@@ -10,9 +10,19 @@ import (
 	"strings"
 )
 
-// ExecutableTimeoutMillis bounds one credential-source invocation, covering
-// PIN handoff, the touch window, and one scdaemon retry.
-const ExecutableTimeoutMillis = 30000
+const (
+	// ExecutableTimeoutMillis bounds one credential-source invocation,
+	// covering PIN handoff, the touch window, and one scdaemon retry.
+	ExecutableTimeoutMillis = 30000
+
+	// MinAccessTokenLifetimeSeconds and MaxAccessTokenLifetimeSeconds are PIVB's
+	// supported bounds for service-account access tokens. The ceiling is
+	// Google's maximum; lifetimes above one hour additionally require the target
+	// service account to be allowed by the
+	// iam.allowServiceAccountCredentialLifetimeExtension organisation policy.
+	MinAccessTokenLifetimeSeconds = 600
+	MaxAccessTokenLifetimeSeconds = 43200
+)
 
 const (
 	AgentSandboxRoot       = "/run/pivb-agent"
@@ -95,8 +105,9 @@ func AgentCredentialFile(spec AgentCredentialFileSpec) ([]byte, error) {
 }
 
 func credentialFileDocument(provider Provider, target string, lifetimeSeconds int, command string) ([]byte, error) {
-	if lifetimeSeconds < 600 || lifetimeSeconds > 3600 {
-		return nil, fmt.Errorf("credential lifetime %ds is outside the supported 600..3600 range", lifetimeSeconds)
+	if lifetimeSeconds < MinAccessTokenLifetimeSeconds || lifetimeSeconds > MaxAccessTokenLifetimeSeconds {
+		return nil, fmt.Errorf("credential lifetime %ds is outside the supported %d..%d range",
+			lifetimeSeconds, MinAccessTokenLifetimeSeconds, MaxAccessTokenLifetimeSeconds)
 	}
 	if provider.ProjectNumber == "" || provider.PoolID == "" || provider.ProviderID == "" {
 		return nil, errors.New("wif provider is incompletely configured")

@@ -23,9 +23,9 @@ import (
 )
 
 const (
-	defaultLifetimeS = 3600
-	minLifetimeS     = 600
-	maxLifetimeS     = 3600
+	defaultAccessTokenLifetimeS = 3600
+	minAccessTokenLifetimeS     = wif.MinAccessTokenLifetimeSeconds
+	maxAccessTokenLifetimeS     = wif.MaxAccessTokenLifetimeSeconds
 	// The assertion lifetime an alias may configure. The floor is also the
 	// default; the ceiling is wif's absolute one, which claim construction
 	// enforces again.
@@ -139,7 +139,7 @@ func aliasAssertionLifetimeS(alias Alias) int {
 // touch's assertion never outlives the credential it buys. A lifetime_s that is
 // itself out of range reports itself and does not also distort this bound.
 func maxAssertionLifetimeSFor(alias Alias) int {
-	if alias.LifetimeS >= minLifetimeS && alias.LifetimeS < maxAssertionLifetimeS {
+	if alias.LifetimeS >= minAccessTokenLifetimeS && alias.LifetimeS < maxAssertionLifetimeS {
 		return alias.LifetimeS
 	}
 	return maxAssertionLifetimeS
@@ -230,7 +230,7 @@ func (c *Config) applyDefaults() {
 			alias.Cloud = "gcp"
 		}
 		if alias.LifetimeS == 0 {
-			alias.LifetimeS = defaultLifetimeS
+			alias.LifetimeS = defaultAccessTokenLifetimeS
 		}
 		if alias.AssertionLifetimeS == 0 {
 			alias.AssertionLifetimeS = defaultAssertionLifetimeS
@@ -326,8 +326,8 @@ func (c *Config) Validate() error {
 		} else {
 			targets[alias.Target] = name
 		}
-		if alias.LifetimeS < minLifetimeS || alias.LifetimeS > maxLifetimeS {
-			fail("config key %q must be between %d and %d seconds", prefix+".lifetime_s", minLifetimeS, maxLifetimeS)
+		if alias.LifetimeS < minAccessTokenLifetimeS || alias.LifetimeS > maxAccessTokenLifetimeS {
+			fail("config key %q must be between %d and %d seconds", prefix+".lifetime_s", minAccessTokenLifetimeS, maxAccessTokenLifetimeS)
 		}
 		if lifetime, maximum := aliasAssertionLifetimeS(alias), maxAssertionLifetimeSFor(alias); lifetime < minAssertionLifetimeS || lifetime > maximum {
 			fail("config key %q must be between %d and %d seconds (the lesser of the %ds ceiling and config key %q, so one touch's assertion never outlives the access token it buys), got %d",

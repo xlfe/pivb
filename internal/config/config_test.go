@@ -252,8 +252,8 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	if got := cfg.Aliases["ro"].Cloud; got != "gcp" {
 		t.Errorf("default alias cloud = %q, want %q", got, "gcp")
 	}
-	if got := cfg.Aliases["ro"].LifetimeS; got != defaultLifetimeS {
-		t.Errorf("default alias lifetime_s = %d, want %d", got, defaultLifetimeS)
+	if got := cfg.Aliases["ro"].LifetimeS; got != defaultAccessTokenLifetimeS {
+		t.Errorf("default alias lifetime_s = %d, want %d", got, defaultAccessTokenLifetimeS)
 	}
 	if got := cfg.Aliases["ro"].AssertionLifetimeS; got != 300 {
 		t.Errorf("default alias assertion_lifetime_s = %d, want 300", got)
@@ -505,7 +505,7 @@ func TestLoadRejectsInvalidAliases(t *testing.T) {
 		{"target wrong domain", setTarget("sa@example.com"), []string{`"aliases.ro.target"`}},
 		{"shared target", sharedTarget, []string{"dedicated target service account", baseTarget}},
 		{"lifetime 599", setValue(t, baseConfig(), "lifetime_s", "599"), []string{`"aliases.ro.lifetime_s"`}},
-		{"lifetime 3601", setValue(t, baseConfig(), "lifetime_s", "3601"), []string{`"aliases.ro.lifetime_s"`}},
+		{"lifetime 43201", setValue(t, baseConfig(), "lifetime_s", "43201"), []string{`"aliases.ro.lifetime_s"`, "between 600 and 43200 seconds"}},
 		{
 			"assertion reuse one second past the bound",
 			withAliasLine("assertion_reuse_s = 211"),
@@ -526,7 +526,7 @@ func TestLoadRejectsInvalidAliases(t *testing.T) {
 		},
 		{
 			"assertion lifetime one second over the ceiling",
-			withAliasLine("assertion_lifetime_s = 3601"),
+			setValue(t, withAliasLine("assertion_lifetime_s = 3601"), "lifetime_s", "43200"),
 			[]string{`"aliases.ro.assertion_lifetime_s"`, "between 300 and 3600 seconds", "got 3601"},
 		},
 		{
@@ -560,6 +560,7 @@ func TestAssertionLifetimeBounds(t *testing.T) {
 		{"absent", baseConfig(), 300},
 		{"the floor", withAliasLine("assertion_lifetime_s = 300"), 300},
 		{"an hour", withAliasLine("assertion_lifetime_s = 3600"), 3600},
+		{"an hour with an extended access token", setValue(t, withAliasLine("assertion_lifetime_s = 3600"), "lifetime_s", "43200"), 3600},
 		{"exactly the access-token lifetime", setValue(t, withAliasLine("assertion_lifetime_s = 600"), "lifetime_s", "600"), 600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -636,6 +637,8 @@ func TestLoadAcceptsGrammarBoundaries(t *testing.T) {
 		{"issuer with google in path", setString(t, baseConfig(), "issuer_uri", "https://auth.example.net/google.com")},
 		{"lifetime 600", setValue(t, baseConfig(), "lifetime_s", "600")},
 		{"lifetime 3600", setValue(t, baseConfig(), "lifetime_s", "3600")},
+		{"lifetime 3601", setValue(t, baseConfig(), "lifetime_s", "3601")},
+		{"lifetime 43200", setValue(t, baseConfig(), "lifetime_s", "43200")},
 		{"eight keys", baseGlobals + baseWIF + keyTables(8) + baseAliases},
 	}
 	for _, tc := range tests {

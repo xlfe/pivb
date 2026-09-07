@@ -77,10 +77,17 @@ jwk_kid = "replace-with-43-char-base64url-spki-digest1"
 # Requests that arrive while an identical one is already being signed are
 # always answered from that signature, at every setting. They were queued
 # behind that touch, so they are part of what it authorised.
+#
+# lifetime_s defaults to 3600 and may be raised to 43200. A value above 3600
+# requires the target service account in Google's
+# iam.allowServiceAccountCredentialLifetimeExtension organisation policy. Once
+# it is allowlisted, a holder of the delegated WIF capability can independently
+# request any lifetime Google permits, so a lower configured value guides PIVB's
+# generated credentials but is not an enforceable ceiling against that holder.
 [aliases.ro]
 cloud = "gcp" # optional; gcp is the only supported value
 target = "readonly-sa@example-project-id.iam.gserviceaccount.com"
-lifetime_s = 3600 # target access-token lifetime, 600..3600
+lifetime_s = 3600 # target access-token lifetime, 600..43200; default 3600
 assertion_lifetime_s = 300 # assertion validity, 300..min(3600, lifetime_s)
 assertion_reuse_s = 0 # touch-free seconds after a touch, 0..210 (0 = every credential is touched)
 

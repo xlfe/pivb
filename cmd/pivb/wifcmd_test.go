@@ -248,6 +248,32 @@ func TestWIFCredentials(t *testing.T) {
 	}
 }
 
+func TestWIFCredentialsExtendedLifetime(t *testing.T) {
+	const executable = "/usr/local/bin/pivb"
+	configText := testConfigTOML + "lifetime_s = 43200\n"
+	output := filepath.Join(t.TempDir(), "ro.json")
+	var out strings.Builder
+	args := []string{"--alias", "ro", "--output", output, "--executable", executable}
+	if err := wifCredentialsCommand(writeConfigText(t, configText), args, &out); err != nil {
+		t.Fatalf("wif credentials: %v", err)
+	}
+
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc credentialDoc
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("credential file is not JSON: %v (%q)", err, data)
+	}
+	if got := doc.ServiceAccountImpersonation.TokenLifetimeSeconds; got != 43200 {
+		t.Errorf("token_lifetime_seconds = %d, want 43200", got)
+	}
+	if !strings.Contains(out.String(), "for 43200s") {
+		t.Errorf("stdout %q does not report the extended lifetime", out.String())
+	}
+}
+
 func TestWIFCredentialsErrors(t *testing.T) {
 	tests := []struct {
 		name string

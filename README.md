@@ -54,10 +54,12 @@ supervisor process, not pivbd, and disappears with the supervised launcher.
    provider, alias, target service account, and enrolled key.
 4. A subject token minted for one alias cannot impersonate another alias's target,
    even if the assertion is copied before it expires.
-5. The target Google access token lasts at most one hour and is owned by the
-   requesting auth library or tool, never by pivbd.
+5. Generated credentials request a target Google access token for the configured
+   `lifetime_s`: one hour by default and at most twelve hours. The token is owned
+   by the requesting auth library or tool, never by pivbd.
 6. A lost YubiKey is disabled by removing its JWK; new exchanges with that card
-   then fail, and already-issued Google tokens expire naturally within the hour.
+   then fail, and already-issued Google tokens expire naturally within twelve
+   hours (within one hour for a service account that is not allowlisted).
 7. PIV touch and PIN behavior stays recognizable to the operator. No browser login
    and no exportable private key is introduced.
 8. What one touch buys is stated on the prompt that asks for it. By default every
@@ -142,7 +144,7 @@ jwk_kid = "replace-with-43-char-base64url-spki-digest1"
 [aliases.ro]
 cloud = "gcp" # optional; gcp is the only supported value
 target = "readonly-sa@example-project-id.iam.gserviceaccount.com"
-lifetime_s = 3600 # target access-token lifetime, 600..3600
+lifetime_s = 3600 # target access-token lifetime, 600..43200; default 3600
 assertion_lifetime_s = 300 # assertion validity, 300..min(3600, lifetime_s)
 assertion_reuse_s = 0 # touch-free seconds after a touch; 0 touches every credential
 
@@ -175,8 +177,9 @@ signed claim or a generated Google artifact:
 - Alias names are 1–32 lowercase letters, digits, or hyphens, starting with a
   letter. `target` must be a `<name>@<project-id>.iam.gserviceaccount.com` address
   and must be unique across aliases: one alias, one target service account.
-- `lifetime_s` is 600 through 3600 seconds. One hour is a security cap and is not
-  raisable even where an organization policy permits twelve-hour tokens.
+- `lifetime_s` is 600 through 43200 seconds, default 3600. Values above 3600 work
+  only when Google Organisation Policy allows an extended lifetime for that
+  target service account.
 - `assertion_lifetime_s` is 300 through `min(3600, lifetime_s)`, default 300;
   `assertion_reuse_s` is 0 through `assertion_lifetime_s - 90`, default 0; and
   `max_grant_window_s` is 0 through 43200, default 0. All three decide how far
@@ -186,6 +189,46 @@ signed claim or a generated Google artifact:
 Only RSA-2048/RS256 is supported. The audiences are derived from
 `project_number`/`pool_id`/`provider_id` and are never configured as free-form
 strings.
+
+### Extended access-token lifetimes
+
+An alias may explicitly request up to Google's twelve-hour maximum while leaving
+the one-hour default and OIDC assertion ceiling unchanged:
+
+```toml
+[aliases.ro]
+target = "readonly-sa@example-project-id.iam.gserviceaccount.com"
+lifetime_s = 28800 # eight hours
+```
+
+Google rejects a request above one hour unless the target service account is an
+allowed value of the
+`constraints/iam.allowServiceAccountCredentialLifetimeExtension` organisation
+policy. Scope that policy to the service accounts that actually require the
+extension, then verify the effective project policy after propagation, which can
+take about fifteen minutes:
+
+```fish
+set org_id YOUR_ORGANISATION_ID
+
+gcloud resource-manager org-policies allow \
+    constraints/iam.allowServiceAccountCredentialLifetimeExtension \
+    readonly-sa@example-project-id.iam.gserviceaccount.com \
+    --organization="$org_id"
+
+gcloud resource-manager org-policies describe \
+    constraints/iam.allowServiceAccountCredentialLifetimeExtension \
+    --project=example-project-id \
+    --effective
+```
+
+The policy is the actual security boundary. PIVB places the configured value in
+credentials it generates, but STS and IAM Credentials calls deliberately remain
+in the requesting client. Once a service account is allowlisted, a holder of its
+delegated WIF capability can construct another credential and request any lifetime
+Google permits, up to twelve hours. A value below 43200 therefore guides generated
+clients; it is not an enforceable ceiling against such a holder. Extended tokens
+cannot be revoked and increase the residual exposure after a card is removed.
 
 ### PIN caching
 
@@ -249,7 +292,8 @@ assertion_lifetime_s + lifetime_s
 
 of downstream credential validity: the assertion stays exchangeable for the first,
 and the last access token it buys lives for the second after that. At the defaults
-that is 300 + 3600 ≈ 65 minutes. `assertion_reuse_s` does not extend the horizon —
+that is 300 + 3600 ≈ 65 minutes; with both values at their ceilings it is
+3600 + 43200 = 13 hours. `assertion_reuse_s` does not extend the horizon —
 it can only reach as far as the assertion it serves, and is bounded at
 `assertion_lifetime_s - 90` (30 seconds are already spent backdating `iat`, and a
 served assertion must keep 60 seconds of validity so no caller receives one that
@@ -1137,13 +1181,16 @@ while valid host clients keep working.
 - A subject token minted for one alias cannot impersonate another alias's target,
   even if copied before expiry — the alias/target claims, the provider condition,
   and the per-target binding all have to agree.
-- Target access tokens last at most one hour and are owned by the requesting client
-  library, never by pivbd.
+- Generated credentials request target access tokens for the configured lifetime,
+  one hour by default and at most twelve hours. They are owned by the requesting
+  client library, never by pivbd. For an allowlisted service account, the Google
+  organisation policy—not a lower `lifetime_s`—is the enforceable ceiling for a
+  holder of the delegated WIF capability.
 - A lost YubiKey is disabled by removing its JWK and re-uploading the **complete**
   set — a provider update replaces the whole JWKS, so always include every key that
   should remain trusted, and keep the previous set for rollback. New exchanges with
   that card then fail. **Google has no revocation API for already-issued tokens**;
-  they expire naturally within the hour.
+  they expire naturally within at most twelve hours.
 
 Kernel/root compromise, physical attacks on the YubiKey, and revocation of an
 already-issued Google access token are out of scope. AWS and Azure remain out of
@@ -1373,7 +1420,8 @@ revoked private key and contains no secret material.
 
 **After broker deletion**, rollback is forward-only — fix the WIF path, or
 deliberately recreate the old Google trust. Neither path can revoke Google tokens
-already issued; the one-hour maximum lifetime bounds that residual window.
+already issued; Google's twelve-hour maximum lifetime bounds that residual window
+for an allowlisted service account (one hour otherwise).
 
 ## Manual acceptance
 
@@ -1412,7 +1460,10 @@ With the operator and enrolled hardware, verify:
 13. Fixed-alias agent sessions pass every [sandbox acceptance
     test](#sandbox-acceptance-tests), including real gcloud/ADC authentication,
     while raw PIVB and host capabilities remain unreachable.
-14. Every target access token expires within 3600 seconds.
+14. A generated credential for the default alias produces a target access token
+    that expires within 3600 seconds; generated credentials for extended aliases
+    produce tokens matching their configured lifetimes, and no target access token
+    exceeds 43200 seconds.
 15. Old broker uploaded keys, Token Creator grants, and broker service accounts are
     absent after the rollback window.
 16. Old remote configuration fails closed with a migration error, and no raw pivb
@@ -1423,6 +1474,8 @@ With the operator and enrolled hardware, verify:
 - Google Cloud, [Configure Workload Identity Federation with other identity providers](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-other-providers)
 - Google Cloud, [Authenticate workloads with Google Cloud auth libraries](https://docs.cloud.google.com/iam/docs/authenticate-with-auth-libraries)
 - Google Cloud, [Best practices for Workload Identity Federation](https://docs.cloud.google.com/iam/docs/best-practices-for-using-workload-identity-federation)
+- Google Cloud, [Restricting service account usage](https://cloud.google.com/resource-manager/docs/organization-policy/restricting-service-accounts#extend_oauth2_token_lifetime)
+- Google Cloud, [`serviceAccounts.generateAccessToken`](https://docs.cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/generateAccessToken)
 - Google Cloud Java, [Get started with Google Auth Library](https://docs.cloud.google.com/java/getting-started/getting-started-with-google-auth-library)
 - Google Cloud, [Roles for service account authentication](https://docs.cloud.google.com/iam/docs/service-account-permissions)
 - bubblewrap, [sandbox implementation and namespace options](https://github.com/containers/bubblewrap)

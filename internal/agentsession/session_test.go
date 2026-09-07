@@ -30,13 +30,14 @@ import (
 const runtimeTarget = "readonly-sa@example-project-id.iam.gserviceaccount.com"
 
 type childInspection struct {
-	SessionDir        string            `json:"session_dir"`
-	SessionID         string            `json:"session_id"`
-	ProcessGroup      int               `json:"process_group"`
-	Args              []string          `json:"args"`
-	Descriptor        Descriptor        `json:"descriptor"`
-	CredentialCommand string            `json:"credential_command"`
-	Modes             map[string]uint32 `json:"modes"`
+	SessionDir         string            `json:"session_dir"`
+	SessionID          string            `json:"session_id"`
+	ProcessGroup       int               `json:"process_group"`
+	Args               []string          `json:"args"`
+	Descriptor         Descriptor        `json:"descriptor"`
+	CredentialCommand  string            `json:"credential_command"`
+	CredentialLifetime int               `json:"credential_lifetime"`
+	Modes              map[string]uint32 `json:"modes"`
 }
 
 func TestAgentSessionChild(t *testing.T) {
@@ -99,6 +100,9 @@ func TestAgentSessionChild(t *testing.T) {
 		os.Exit(92)
 	}
 	var credential struct {
+		ServiceAccountImpersonation struct {
+			TokenLifetimeSeconds int `json:"token_lifetime_seconds"`
+		} `json:"service_account_impersonation"`
 		CredentialSource struct {
 			Executable struct {
 				Command string `json:"command"`
@@ -109,6 +113,7 @@ func TestAgentSessionChild(t *testing.T) {
 		os.Exit(93)
 	}
 	inspection.CredentialCommand = credential.CredentialSource.Executable.Command
+	inspection.CredentialLifetime = credential.ServiceAccountImpersonation.TokenLifetimeSeconds
 	for _, name := range []string{"credential.json", "session.json", "session.sock"} {
 		info, err := os.Lstat(filepath.Join(sessionDir, name))
 		if err != nil {
@@ -126,7 +131,7 @@ func TestAgentSessionChild(t *testing.T) {
 func runtimeConfig() *config.Config {
 	return &config.Config{
 		WIF:     config.WIF{ProjectNumber: "123456789012", PoolID: "pivb", ProviderID: "yubikey-piv", IssuerURI: "https://auth.example/pivb"},
-		Aliases: map[string]config.Alias{"ro": {Cloud: "gcp", Target: runtimeTarget, LifetimeS: 1800}},
+		Aliases: map[string]config.Alias{"ro": {Cloud: "gcp", Target: runtimeTarget, LifetimeS: 43200}},
 	}
 }
 
@@ -193,6 +198,10 @@ func TestRunCreatesFixedArtifactsAndPreservesForegroundProcessGroup(t *testing.T
 	wantCommand := wif.AgentHelperPath + " --socket " + wif.AgentSessionSocketPath
 	if got.CredentialCommand != wantCommand {
 		t.Fatalf("credential command = %q, want %q", got.CredentialCommand, wantCommand)
+	}
+	if got.CredentialLifetime != 43200 || got.Descriptor.TokenLifetimeSeconds != 43200 {
+		t.Fatalf("credential/descriptor lifetimes = %d/%d, want 43200/43200",
+			got.CredentialLifetime, got.Descriptor.TokenLifetimeSeconds)
 	}
 	for name, mode := range got.Modes {
 		if mode != 0o600 {

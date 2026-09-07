@@ -104,7 +104,7 @@ func TestCredentialFileGolden(t *testing.T) {
 
 func TestAgentCredentialFileUsesFixedAliasFreeHelper(t *testing.T) {
 	raw, err := wif.AgentCredentialFile(wif.AgentCredentialFileSpec{
-		Provider: testProvider, Target: testTarget, LifetimeSeconds: 1800,
+		Provider: testProvider, Target: testTarget, LifetimeSeconds: 43200,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -120,8 +120,8 @@ func TestAgentCredentialFileUsesFixedAliasFreeHelper(t *testing.T) {
 	if strings.Contains(got.CredentialSource.Executable.Command, "--alias") {
 		t.Fatalf("agent command carries alias selection: %q", got.CredentialSource.Executable.Command)
 	}
-	if got.ServiceAccountImpersonation.TokenLifetimeSeconds != 1800 {
-		t.Fatalf("lifetime = %d, want 1800", got.ServiceAccountImpersonation.TokenLifetimeSeconds)
+	if got.ServiceAccountImpersonation.TokenLifetimeSeconds != 43200 {
+		t.Fatalf("lifetime = %d, want 43200", got.ServiceAccountImpersonation.TokenLifetimeSeconds)
 	}
 }
 
@@ -154,9 +154,9 @@ func TestCredentialFileRejects(t *testing.T) {
 		mutate func(*wif.CredentialFileSpec)
 		want   string
 	}{
-		{"lifetime below floor", func(s *wif.CredentialFileSpec) { s.LifetimeSeconds = 599 }, "600..3600"},
-		{"lifetime above ceiling", func(s *wif.CredentialFileSpec) { s.LifetimeSeconds = 3601 }, "600..3600"},
-		{"zero lifetime", func(s *wif.CredentialFileSpec) { s.LifetimeSeconds = 0 }, "600..3600"},
+		{"lifetime below floor", func(s *wif.CredentialFileSpec) { s.LifetimeSeconds = 599 }, "600..43200"},
+		{"lifetime above ceiling", func(s *wif.CredentialFileSpec) { s.LifetimeSeconds = 43201 }, "600..43200"},
+		{"zero lifetime", func(s *wif.CredentialFileSpec) { s.LifetimeSeconds = 0 }, "600..43200"},
 		{"no alias", func(s *wif.CredentialFileSpec) { s.Alias = "" }, "alias and target are required"},
 		{"no target", func(s *wif.CredentialFileSpec) { s.Target = "" }, "alias and target are required"},
 		{"relative executable", func(s *wif.CredentialFileSpec) { s.Executable = "pivb" }, "must be absolute"},
@@ -175,7 +175,7 @@ func TestCredentialFileRejects(t *testing.T) {
 	}
 
 	t.Run("lifetime bounds are inclusive", func(t *testing.T) {
-		for _, seconds := range []int{600, 3600} {
+		for _, seconds := range []int{600, 3600, 3601, 43200} {
 			spec := testSpec()
 			spec.LifetimeSeconds = seconds
 			if _, err := wif.CredentialFile(spec); err != nil {
