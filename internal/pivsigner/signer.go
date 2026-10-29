@@ -110,6 +110,7 @@ type Hardware struct {
 	now                 func() time.Time
 	sleep               func(context.Context, time.Duration) error
 	notifyFunc          func(string)
+	touchPromptFunc     func(string) func(bool)
 	recoveryGrace       time.Duration
 	recoveryLimit       time.Duration
 	minTouchWindow      time.Duration
@@ -209,18 +210,26 @@ func (h *Hardware) Sign(ctx context.Context, label, pin string, digestFor func(u
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	budget := h.newRecoveryBudget()
+	prompts := &touchPrompts{}
+	defer prompts.finish(false)
 
-	sig, serial, err := h.signAttempt(ctx, op, budget, true, label, pin, digestFor)
+	sig, serial, err := h.signAttempt(ctx, op, budget, prompts, true, label, pin, digestFor)
 	var handled *acquisitionHandledError
 	if err == nil || errors.As(err, &handled) || !IsSharingViolation(err) {
+		if err == nil {
+			prompts.finish(true)
+		}
 		return sig, serial, err
 	}
 	// A sharing violation may surface after acquisition (certificate, PIN, or
 	// transmit). Keep the audited whole-attempt retry: the retry re-reads the
 	// certificate and digestFor rebuilds the digest for the card that signs.
-	retrySig, retrySerial, retryErr := h.signAttempt(ctx, op, budget, false, label, pin, digestFor)
+	retrySig, retrySerial, retryErr := h.signAttempt(ctx, op, budget, prompts, false, label, pin, digestFor)
 	if retryErr != nil {
 		h.logger().Warn("fresh signing attempt after sharing violation failed", "operation", op.Origin, "operation_id", op.ID, "initial_error", err, "retry_error", retryErr)
+	}
+	if retryErr == nil {
+		prompts.finish(true)
 	}
 	return retrySig, retrySerial, retryErr
 }
@@ -248,7 +257,7 @@ type signResult struct {
 	err    error
 }
 
-func (h *Hardware) signAttempt(ctx context.Context, op operationInfo, budget *recoveryBudget, reserveTouchWindow bool, label, pin string, digestFor func(uint32, *x509.Certificate) ([]byte, error)) ([]byte, uint32, error) {
+func (h *Hardware) signAttempt(ctx context.Context, op operationInfo, budget *recoveryBudget, prompts *touchPrompts, reserveTouchWindow bool, label, pin string, digestFor func(uint32, *x509.Certificate) ([]byte, error)) ([]byte, uint32, error) {
 	result := make(chan signResult, 1)
 	go func() {
 		yk, serial, err := h.acquireCard(ctx, op, budget)
@@ -313,7 +322,7 @@ func (h *Hardware) signAttempt(ctx context.Context, op operationInfo, budget *re
 				return
 			}
 		}
-		h.notify("Touch YubiKey to sign " + label)
+		prompts.add(h.touchPrompt("Touch YubiKey to sign " + label))
 		sig, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
 		if err != nil {
 			err = fmt.Errorf("sign with PIV slot 9c on YubiKey %d: %w", serial, err)
@@ -401,7 +410,8 @@ func (h *Hardware) notify(message string) {
 // message is appended to argv and the command is started detached, so a slow
 // or missing notifier can never delay or fail the operation that raised it. An
 // empty argv disables notifications. The daemon's reuse-window notices use the
-// same notifier as the touch prompt, so they reach the operator the same way.
+// same configured command as the touch prompt, without its success-only
+// dismissal lifecycle.
 func NotifyCommand(argv []string, logger *slog.Logger) func(string) {
 	if len(argv) == 0 {
 		return func(string) {}

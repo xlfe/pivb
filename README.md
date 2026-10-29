@@ -309,6 +309,15 @@ target as always, the ZKA origin/workspace/bundle/generation for a forwarded min
 and `assertion valid <duration>` whenever the alias configures a non-default
 assertion lifetime.
 
+With `notify-send`, touch prompts are dismissed automatically only when the
+signing request succeeds. Failed, cancelled or timed-out requests retain their
+prompts and request details until dismissed by the operator; a late hardware
+completion after a timeout does not clear them. This uses `notify-send`'s
+notification ID and `busctl` on the session bus. Both commands must be available
+on `PATH` (the Nix package supplies a `busctl` fallback). Other `notify_cmd`
+commands retain their existing behaviour and are not automatically dismissed.
+Notification delivery and dismissal failures never fail signing.
+
 `notify_cmd` receives two further notices per window: `window for <alias> expires
 in 60s`, and `window for <alias> expired; next mint needs a touch`. A window no
 longer than that 60-second lead gets the closing notice only. Both are operator

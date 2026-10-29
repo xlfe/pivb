@@ -42,9 +42,10 @@
               substituteInPlace "$out/lib/systemd/user/pivb.service" \
                 --replace-fail '@pivb@' "$out/bin/pivb"
               # Prefer the user's matching GnuPG from the inherited PATH, but
-              # retain a Nix-provided fallback for the systemd user service.
+              # retain a fallback for the systemd user service. Include busctl for
+              # dismissing touch notifications after successful signing.
               wrapProgram "$out/bin/pivb" \
-                --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.gnupg ]}
+                --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.gnupg pkgs.systemd ]}
             '';
           };
           agentHelper = pkgs.buildGoModule {
