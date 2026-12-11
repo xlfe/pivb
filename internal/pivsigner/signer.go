@@ -259,6 +259,7 @@ type signResult struct {
 
 func (h *Hardware) signAttempt(ctx context.Context, op operationInfo, budget *recoveryBudget, prompts *touchPrompts, reserveTouchWindow bool, label, pin string, digestFor func(uint32, *x509.Certificate) ([]byte, error)) ([]byte, uint32, error) {
 	result := make(chan signResult, 1)
+	var prompted atomic.Bool
 	go func() {
 		yk, serial, err := h.acquireCard(ctx, op, budget)
 		if err != nil {
@@ -322,6 +323,11 @@ func (h *Hardware) signAttempt(ctx context.Context, op operationInfo, budget *re
 				return
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			finish(signResult{serial: serial, err: err})
+			return
+		}
+		prompted.Store(true)
 		prompts.add(h.touchPrompt("Touch YubiKey to sign " + label))
 		sig, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
 		if err != nil {
@@ -339,7 +345,11 @@ func (h *Hardware) signAttempt(ctx context.Context, op operationInfo, budget *re
 		case <-timer.C:
 			h.logger().Warn("PIV signing worker did not finish promptly after cancellation; a follow-up operation may briefly see the card path as busy", "self_holder", h.hasSelfHolder(), "open_workers", h.openWorkers.Load())
 		}
-		return nil, 0, fmt.Errorf("PIV signing deadline: %w", ctx.Err())
+		err := fmt.Errorf("PIV signing deadline: %w", ctx.Err())
+		if prompted.Load() && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, 0, &TouchTimeoutError{Err: err}
+		}
+		return nil, 0, err
 	case r := <-result:
 		return r.sig, r.serial, r.err
 	}

@@ -45,6 +45,8 @@ type CredentialFileSpec struct {
 // one ephemeral agent session. The executable and socket paths are a fixed
 // sandbox ABI and neither carries an alias selector.
 type AgentCredentialFileSpec struct {
+	HelperPath      string
+	SocketPath      string
 	Provider        Provider
 	Target          string
 	LifetimeSeconds int
@@ -100,8 +102,16 @@ func AgentCredentialFile(spec AgentCredentialFileSpec) ([]byte, error) {
 	if spec.Target == "" {
 		return nil, errors.New("agent credential target is required")
 	}
-	return credentialFileDocument(spec.Provider, spec.Target, spec.LifetimeSeconds,
-		AgentHelperPath+" --socket "+AgentSessionSocketPath)
+	helper, socket := spec.HelperPath, spec.SocketPath
+	if helper == "" && socket == "" {
+		helper, socket = AgentHelperPath, AgentSessionSocketPath
+	}
+	for _, path := range []string{helper, socket} {
+		if err := ValidateExecutablePath(path); err != nil {
+			return nil, err
+		}
+	}
+	return credentialFileDocument(spec.Provider, spec.Target, spec.LifetimeSeconds, helper+" --socket "+socket)
 }
 
 func credentialFileDocument(provider Provider, target string, lifetimeSeconds int, command string) ([]byte, error) {

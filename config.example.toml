@@ -85,7 +85,7 @@ jwk_kid = "replace-with-43-char-base64url-spki-digest1"
 # request any lifetime Google permits, so a lower configured value guides PIVB's
 # generated credentials but is not an enforceable ceiling against that holder.
 [aliases.ro]
-cloud = "gcp" # optional; gcp is the only supported value
+cloud = "gcp" # optional, defaults to gcp
 target = "readonly-sa@example-project-id.iam.gserviceaccount.com"
 lifetime_s = 3600 # target access-token lifetime, 600..43200; default 3600
 assertion_lifetime_s = 300 # assertion validity, 300..min(3600, lifetime_s)
@@ -94,3 +94,11 @@ assertion_reuse_s = 0 # touch-free seconds after a touch, 0..210 (0 = every cred
 [aliases.deploy]
 target = "deployment-sa@example-project-id.iam.gserviceaccount.com"
 lifetime_s = 3600
+
+# Optional AWS delegation. Provision the trust anchor, profile and role first.
+# [aliases.aws-ro]
+# cloud = "aws"
+# trust_anchor_arn = "arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/00000000-0000-0000-0000-000000000001"
+# profile_arn = "arn:aws:rolesanywhere:us-east-1:123456789012:profile/00000000-0000-0000-0000-000000000002"
+# role_arn = "arn:aws:iam::123456789012:role/pivb-readonly"
+# duration_s = 3600

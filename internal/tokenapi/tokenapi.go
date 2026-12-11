@@ -12,6 +12,7 @@ const (
 	CodeConfig        = "PIVB_CONFIG"
 	CodePIN           = "PIVB_PIN"
 	CodeSign          = "PIVB_SIGN"
+	CodeTouchTimeout  = "PIVB_TOUCH_TIMEOUT"
 	CodeUnavailable   = "PIVB_UNAVAILABLE"
 	CodeRouteRequired = "PIVB_ROUTE_REQUIRED"
 	CodeEnv           = "PIVB_ENV"

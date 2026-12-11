@@ -890,7 +890,7 @@ func TestReuseWindowIsNamedOnTheTouchPrompt(t *testing.T) {
 	startTickClock(plain)
 	unlockOK(t, plain, pinA)
 	mintOK(t, plain, roRequest())
-	if got := plainSigner.snapshotLabels()[0]; got != "ro → "+roTarget+" (local-wif)" {
+	if got := plainSigner.snapshotLabels()[0]; got != "GCP ro → "+roTarget+" (local-wif)" {
 		t.Errorf("touch prompt without a window = %q", got)
 	}
 }

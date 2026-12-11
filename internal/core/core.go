@@ -420,7 +420,7 @@ func (c *Core) SubjectToken(ctx context.Context, req SubjectTokenRequest) (Subje
 		ctx = pivsigner.WithOperation(ctx, pivsigner.OriginLocalWIF, "")
 	}
 	alias, ok := c.cfg.Aliases[req.Alias]
-	if !ok {
+	if !ok || alias.Cloud == "aws" {
 		return SubjectTokenResult{}, &UnknownAliasError{Alias: req.Alias}
 	}
 	provider := c.cfg.Provider()
@@ -611,6 +611,9 @@ func (c *Core) ForwardPolicy() forwardapi.Policy {
 func (c *Core) aliasBindings() map[string]forwardapi.AliasBinding {
 	aliases := make(map[string]forwardapi.AliasBinding, len(c.cfg.Aliases))
 	for name, alias := range c.cfg.Aliases {
+		if alias.Cloud == "aws" {
+			continue
+		}
 		aliases[name] = forwardapi.AliasBinding{
 			Target:             alias.Target,
 			AssertionLifetimeS: int64(aliasAssertionLifetime(alias) / time.Second),
@@ -639,7 +642,7 @@ func RouteSubjectToken(ctx context.Context, cfg *config.Config, req SubjectToken
 	}
 	req.RequestSource = source
 	alias, ok := cfg.Aliases[req.Alias]
-	if !ok {
+	if !ok || alias.Cloud == "aws" {
 		return SubjectTokenResult{}, &UnknownAliasError{Alias: req.Alias}
 	}
 	provider := cfg.Provider()
@@ -907,7 +910,7 @@ func aliasAssertionLifetime(alias config.Alias) time.Duration {
 // the next reuse seconds. A non-default assertion lifetime is named for the
 // same reason — it is the other half of how far this one touch reaches.
 func signingLabel(req SubjectTokenRequest, target string, reuse, lifetime time.Duration) string {
-	label := agentsource.SigningLabel(req.RequestSource, req.Alias, target)
+	label := "GCP " + agentsource.SigningLabel(req.RequestSource, req.Alias, target)
 	if fc := req.ForwardContext; fc.OperationID != "" {
 		label = fmt.Sprintf("%s [ZKA origin=%s workspace=%s bundle=%s generation=%d operation=%s]",
 			label, fc.OriginNodeID, fc.WorkspaceID, fc.Bundle, fc.ClaimGeneration, fc.OperationID)

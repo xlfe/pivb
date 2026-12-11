@@ -19,6 +19,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/xlfe/pivb/internal/awsroles"
 	"github.com/xlfe/pivb/internal/wif"
 )
 
@@ -111,9 +112,13 @@ type Key struct {
 }
 
 type Alias struct {
-	Cloud     string `toml:"cloud"`
-	Target    string `toml:"target"`
-	LifetimeS int    `toml:"lifetime_s"`
+	TrustAnchorARN string `toml:"trust_anchor_arn"`
+	ProfileARN     string `toml:"profile_arn"`
+	RoleARN        string `toml:"role_arn"`
+	DurationS      int    `toml:"duration_s"`
+	Cloud          string `toml:"cloud"`
+	Target         string `toml:"target"`
+	LifetimeS      int    `toml:"lifetime_s"`
 	// AssertionReuseS is how long after a touch this alias may answer
 	// byte-identical requests without another one. Zero, the default, means
 	// every credential costs a touch.
@@ -122,6 +127,10 @@ type Alias struct {
 	// for Google access tokens. Load defaults it; zero survives only in a
 	// hand-built struct and reads as the default.
 	AssertionLifetimeS int `toml:"assertion_lifetime_s"`
+}
+
+func (a Alias) AWSBinding() awsroles.Binding {
+	return awsroles.Binding{TrustAnchorARN: a.TrustAnchorARN, ProfileARN: a.ProfileARN, RoleARN: a.RoleARN, DurationS: a.DurationS}
 }
 
 // aliasAssertionLifetimeS is the validity of one minted assertion in seconds.
@@ -193,6 +202,20 @@ func Load(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("unknown config key(s): %s", strings.Join(names, ", "))
 	}
+	for name, alias := range cfg.Aliases {
+		excluded := []string{"trust_anchor_arn", "profile_arn", "role_arn", "duration_s"}
+		if alias.Cloud == "aws" {
+			if md.IsDefined("aliases", name, "duration_s") && alias.DurationS == 0 {
+				return nil, fmt.Errorf("config key %q must be at least %d", "aliases."+name+".duration_s", awsroles.MinDuration)
+			}
+			excluded = []string{"target", "lifetime_s", "assertion_lifetime_s", "assertion_reuse_s"}
+		}
+		for _, field := range excluded {
+			if md.IsDefined("aliases", name, field) {
+				return nil, fmt.Errorf("config key %q is not valid for this alias cloud", "aliases."+name+"."+field)
+			}
+		}
+	}
 	cfg.applyDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -229,6 +252,13 @@ func (c *Config) applyDefaults() {
 		if alias.Cloud == "" {
 			alias.Cloud = "gcp"
 		}
+		if alias.Cloud == "aws" {
+			if alias.DurationS == 0 {
+				alias.DurationS = awsroles.DefaultDuration
+			}
+			c.Aliases[name] = alias
+			continue
+		}
 		if alias.LifetimeS == 0 {
 			alias.LifetimeS = defaultAccessTokenLifetimeS
 		}
@@ -262,17 +292,23 @@ func (c *Config) Validate() error {
 			maxGrantWindowCeilingS, c.MaxGrantWindowS)
 	}
 
-	if !projectNumberRE.MatchString(c.WIF.ProjectNumber) {
-		fail("config key \"wif.project_number\" must be the nonzero decimal project number (not the project ID), got %q", c.WIF.ProjectNumber)
+	needsWIF := c.WIF != (WIF{}) || len(c.Aliases) == 0
+	for _, alias := range c.Aliases {
+		needsWIF = needsWIF || alias.Cloud == "gcp"
 	}
-	if !poolProviderRE.MatchString(c.WIF.PoolID) || strings.HasPrefix(c.WIF.PoolID, "gcp-") {
-		fail("config key \"wif.pool_id\" must be 4-32 lowercase letters, digits, or hyphens, start with a letter, end with a letter or digit, and not start with \"gcp-\", got %q", c.WIF.PoolID)
-	}
-	if !poolProviderRE.MatchString(c.WIF.ProviderID) || strings.HasPrefix(c.WIF.ProviderID, "gcp-") {
-		fail("config key \"wif.provider_id\" must be 4-32 lowercase letters, digits, or hyphens, start with a letter, end with a letter or digit, and not start with \"gcp-\", got %q", c.WIF.ProviderID)
-	}
-	if err := validateIssuerURI(c.WIF.IssuerURI); err != nil {
-		fail("config key \"wif.issuer_uri\" %s, got %q", err.Error(), c.WIF.IssuerURI)
+	if needsWIF {
+		if !projectNumberRE.MatchString(c.WIF.ProjectNumber) {
+			fail("config key \"wif.project_number\" must be the nonzero decimal project number (not the project ID), got %q", c.WIF.ProjectNumber)
+		}
+		if !poolProviderRE.MatchString(c.WIF.PoolID) || strings.HasPrefix(c.WIF.PoolID, "gcp-") {
+			fail("config key \"wif.pool_id\" must be 4-32 lowercase letters, digits, or hyphens, start with a letter, end with a letter or digit, and not start with \"gcp-\", got %q", c.WIF.PoolID)
+		}
+		if !poolProviderRE.MatchString(c.WIF.ProviderID) || strings.HasPrefix(c.WIF.ProviderID, "gcp-") {
+			fail("config key \"wif.provider_id\" must be 4-32 lowercase letters, digits, or hyphens, start with a letter, end with a letter or digit, and not start with \"gcp-\", got %q", c.WIF.ProviderID)
+		}
+		if err := validateIssuerURI(c.WIF.IssuerURI); err != nil {
+			fail("config key \"wif.issuer_uri\" %s, got %q", err.Error(), c.WIF.IssuerURI)
+		}
 	}
 
 	if len(c.Keys) == 0 {
@@ -316,8 +352,22 @@ func (c *Config) Validate() error {
 		if !aliasNameRE.MatchString(name) {
 			fail("config alias name %q must be 1-32 lowercase letters, digits, or hyphens, starting with a letter and ending with a letter or digit", name)
 		}
-		if alias.Cloud != "gcp" {
-			fail("config key %q uses unsupported cloud %q (only \"gcp\" is implemented)", prefix+".cloud", alias.Cloud)
+		switch alias.Cloud {
+		case "aws":
+			if alias.Target != "" || alias.LifetimeS != 0 || alias.AssertionLifetimeS != 0 || alias.AssertionReuseS != 0 {
+				fail("config alias %q contains GCP-only fields", name)
+			}
+			if err := alias.AWSBinding().Validate(); err != nil {
+				fail("config alias %q: %v", name, err)
+			}
+			continue
+		case "gcp":
+			if alias.AWSBinding() != (awsroles.Binding{}) {
+				fail("config alias %q contains AWS-only fields", name)
+			}
+		default:
+			fail("config key %q uses unsupported cloud %q (supported clouds are gcp and aws)", prefix+".cloud", alias.Cloud)
+			continue
 		}
 		if !targetEmailRE.MatchString(alias.Target) {
 			fail("config key %q must be a service-account email of the form <name>@<project-id>.iam.gserviceaccount.com, got %q", prefix+".target", alias.Target)
@@ -405,7 +455,9 @@ func (c *Config) Provider() wif.Provider {
 func (c *Config) AliasTargets() map[string]string {
 	targets := make(map[string]string, len(c.Aliases))
 	for name, alias := range c.Aliases {
-		targets[name] = alias.Target
+		if alias.Cloud != "aws" {
+			targets[name] = alias.Target
+		}
 	}
 	return targets
 }

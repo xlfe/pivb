@@ -70,7 +70,7 @@ func subjectTokenCommand(configPath, wifSocket string, args []string, stdout, st
 		return report(wifapi.CodeConfig, "pivb configuration is missing or invalid", err.Error())
 	}
 	aliasCfg, ok := cfg.Aliases[*alias]
-	if !ok {
+	if !ok || aliasCfg.Cloud == "aws" {
 		return report(wifapi.CodeConfig, fmt.Sprintf("alias %q is not configured", *alias), "")
 	}
 

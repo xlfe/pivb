@@ -18,9 +18,22 @@ func (e *TouchWindowError) Error() string {
 	return fmt.Sprintf("smart-card contention left only %s for a touch-gated signature", e.Remaining.Round(time.Millisecond))
 }
 
+// TouchTimeoutError marks a deadline that elapsed after prompting for touch.
+type TouchTimeoutError struct{ Err error }
+
+func (e *TouchTimeoutError) Error() string { return e.Err.Error() }
+func (e *TouchTimeoutError) Unwrap() error { return e.Err }
+
 // MapAPIError is the single hardware-error classifier used by the control,
 // local WIF, and forwarded-provider adapters.
 func MapAPIError(err error) (*tokenapi.APIError, bool) {
+	var touchTimeout *TouchTimeoutError
+	if errors.As(err, &touchTimeout) {
+		return &tokenapi.APIError{
+			Status: http.StatusGatewayTimeout, Code: tokenapi.CodeTouchTimeout, Message: "YubiKey touch timed out",
+			Remedy: "touch the YubiKey when prompted",
+		}, true
+	}
 	var cardFree *CardFreeError
 	if errors.As(err, &cardFree) {
 		remedy := cardFree.Remedy

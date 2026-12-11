@@ -136,6 +136,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/policy", a.policy)
 	mux.HandleFunc("GET /v1/describe", a.describe)
 	mux.HandleFunc("POST /v1/mint", a.mint)
+	mux.HandleFunc("POST /v1/aws/create-session/sign", a.awsSign)
+	mux.HandleFunc("GET /v1/aws/policy", a.awsPolicy)
 	mux.HandleFunc("POST /v1/invalidate", a.invalidate)
 	return mux
 }

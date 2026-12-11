@@ -30,8 +30,8 @@ under `$XDG_RUNTIME_DIR/pivb` (directory `0700`, sockets `0600`):
 | Socket | API | Holder |
 |---|---|---|
 | `control.sock` | health, status, unlock, lock | trusted interactive session |
-| `wif.sock` | mint one configured subject token | trusted host auth helper |
-| `forward.sock` | describe public provider identity and mint a constrained forwarded subject token | trusted ZKA provider adapter |
+| `wif.sock` | mint a configured GCP subject token or sign a configured AWS `CreateSession` request | trusted host auth helper |
+| `forward.sock` | describe provider identity and handle constrained GCP and AWS forwarding | trusted ZKA provider adapter |
 
 All three enforce Linux `SO_PEERCRED` same-real-UID checks, request deadlines, and body
 limits. **The peer check cannot distinguish two processes running as the same host
@@ -40,26 +40,29 @@ Agent sandboxes must be excluded by mount and network isolation, not by this che
 see [Agent sandboxes](#agent-sandboxes).
 
 A trusted launcher may create one additional, ephemeral `0600` socket with
-`pivb agent-session`. That relay has one fixed alias and no alias-selection field;
-mounting that one socket is the delegated capability. It is owned by the
+`pivb agent-session`. That relay fixes one alias per delegated cloud. Mounting the socket grants access
+to those delegations. It is owned by the
 supervisor process, not pivbd, and disappears with the supervised launcher.
 
 ### What this design guarantees
 
 1. No pivb TCP listener exists, on loopback or any other interface.
-2. pivbd holds only the cached PIV PIN, short-lived signing inputs, and the
-   assertions an operator's reuse policy still authorises. It holds no Google
-   bearer token.
-3. The only credential pivbd can mint is a short-lived OIDC assertion for a known
-   provider, alias, target service account, and enrolled key.
+2. pivbd caches the PIV PIN and authorised GCP assertions. The networkless
+   daemon handles short-lived signing material. The agent-session supervisor
+   exchanges an AWS signed request and holds one AWS credential set in memory
+   for that session.
+3. pivbd issues GCP OIDC assertions and signs AWS Roles Anywhere
+   `CreateSession` requests. Both operations require a configured alias and an
+   enrolled key.
 4. A subject token minted for one alias cannot impersonate another alias's target,
    even if the assertion is copied before it expires.
 5. Generated credentials request a target Google access token for the configured
    `lifetime_s`: one hour by default and at most twelve hours. The token is owned
    by the requesting auth library or tool, never by pivbd.
-6. A lost YubiKey is disabled by removing its JWK; new exchanges with that card
-   then fail, and already-issued Google tokens expire naturally within twelve
-   hours (within one hour for a service account that is not allowlisted).
+6. For a lost YubiKey, remove its GCP JWK and remove its certificate CN from
+   every AWS role trust policy. Follow up with an AWS certificate revocation
+   list. Already-issued credentials can remain usable until expiry. See
+   [lost-card response](docs/aws-roles-anywhere.md#lost-card-response).
 7. PIV touch and PIN behavior stays recognizable to the operator. No browser login
    and no exportable private key is introduced.
 8. What one touch buys is stated on the prompt that asks for it. By default every
@@ -69,7 +72,8 @@ supervisor process, not pivbd, and disappears with the supervised launcher.
    Where an operator sets `assertion_reuse_s` or grants a ZKA authorisation
    window, the touch instead buys a stated span of touch-free minting for that
    exact requester tuple, and the prompt says so before the operator touches.
-   See [Touch-free reuse and authorisation
+   AWS cache hits use credentials already issued for that session and require no
+   touch. See [Touch-free reuse and authorisation
    windows](#touch-free-reuse-and-authorisation-windows).
 
 One further property depends on the machine configuration rather than on this
@@ -80,8 +84,7 @@ deployed. Until its complete production-launcher suite passes, the [interim
 operating rule](#interim-operating-rule) applies.
 
 **Out of scope:** kernel or root compromise, physical attacks on the YubiKey,
-revoking an already-issued Google access token (Google has no API for it), AWS and
-Azure support, and hosting a public OIDC discovery endpoint.
+revoking an already-issued Google access token (Google has no API for it), Azure support, and hosting a public OIDC discovery endpoint.
 
 ### Why executable-sourced WIF
 
@@ -386,12 +389,22 @@ ykman piv access change-puk
 ykman piv access change-management-key --generate --protect
 
 ykman piv keys generate --algorithm RSA2048 --pin-policy ONCE --touch-policy ALWAYS 9c pub.pem
-ykman piv certificates generate --subject "CN=pivb-yk-12345678" --valid-days 730 9c pub.pem
-ykman piv certificates export 9c cert-12345678.pem
+ykman piv certificates request --subject "CN=pivb-yk-12345678" 9c pub.pem request-12345678.csr
 ```
 
-Google validates the uploaded JWK, not the X.509 chain, subject, or certificate
-lifetime. The certificate is only a transport for the public key.
+Have your root CA sign the CSR using the
+[AWS leaf certificate profile](docs/aws-roles-anywhere.md#certificate-and-ca-custody).
+Then import and export the issued leaf.
+
+```fish
+ykman piv certificates import 9c cert-12345678.pem
+ykman piv certificates export 9c enrolled-12345678.pem
+```
+
+The slot 9c RSA key serves both clouds. GCP validates the uploaded JWK. AWS
+validates the certificate and its chain to the configured trust anchor. The
+RS256 JWT signing input and the `AWS4-X509-RSA-SHA256` string-to-sign use
+distinct formats. See [AWS Roles Anywhere setup](docs/aws-roles-anywhere.md).
 
 ## Provision the WIF provider
 
@@ -812,8 +825,8 @@ Stable codes (the code does not determine HTTP status by itself):
 
 ### `pivb agent-session`
 
-This trusted-host supervisor delegates exactly one configured alias to one outer
-sandbox launcher:
+This trusted-host supervisor delegates one configured alias per cloud to a child
+launcher. For GCP alone, use the existing flags.
 
 ```fish
 pivb agent-session \
@@ -823,30 +836,39 @@ pivb agent-session \
   -- agent-sandbox-launcher codex
 ```
 
-The source label grammar is `<agent>:<project>/<role>`, with 1–32 lowercase ASCII
-letters, digits, dots, underscores, or hyphens per component; each component starts
-with a letter, and `role` must equal `--alias`. The label and session ID are bounded
-operator context, not authorization. Any same-UID host process that already reaches
-`wif.sock` can spoof them; the host socket is trusted-host-only for that reason.
+To give the same sandbox access to GCP and AWS, pass both aliases.
 
-`--route-socket` is an optional trusted-host ZKA workspace route. A managed
-route-required environment must already contain the same route; omission of its
-inherited route or an explicit conflict is `PIVB_ROUTE_REQUIRED`. Under protocol
-1 the relay captures the absolute path when it starts and injects it together
-with `route_required: true` only into its request to `wif.sock`; it never places
-that path in the sandbox protocol. The agent-session socket remains fixed to
-`--alias`, and the sandbox still has no provider, card, endpoint, or alias
-selection operation. ZKA may replace the provider behind its stable workspace
-path without restarting the sandbox.
+```fish
+pivb agent-session \
+  --delegate ro=codex:agentic/ro \
+  --delegate aws-ro=codex:agentic/aws-ro \
+  -- agent-sandbox-launcher codex
+```
 
-Before starting the child, the supervisor resolves the alias, target, WIF audience,
-and access-token lifetime from the closed config. It creates a unique `0700`
-directory below `$XDG_RUNTIME_DIR/pivb-agent`, containing `session.sock`,
-`credential.json`, and `session.json` as `0600`, then gives the launcher
-`PIVB_AGENT_SESSION_DIR` and `PIVB_AGENT_SESSION_ID`. `session.json` contains the
-non-secret session ID, creation time, alias, target, audience, lifetime, and source
-label, plus the attachment mode, protocol, and route kind. Its descriptor version
-is 2.
+A source label follows `<agent>:<project>/<role>`. Each component starts with a
+letter and contains 1–32 lowercase ASCII letters, digits, dots, underscores or
+hyphens. The role equals the delegated alias. The label and session ID identify
+the operator context. Same-UID processes with access to `wif.sock` can supply
+their own labels, so restrict that socket to trusted host processes.
+
+`--route-socket` applies to the whole session. Without a route every delegation
+uses the local card. With a route every delegation uses the same workspace route.
+A managed attachment and an explicitly supplied route must agree. The supervisor
+checks that the workspace claim authorises the complete delegation set before
+starting the child, and each mint checks its current claim. The supervisor
+passes the route only to trusted APIs. ZKA may replace the provider behind its
+stable workspace path.
+
+Before starting the child the supervisor writes a private session directory
+below `$XDG_RUNTIME_DIR/pivb-agent`. The launcher receives
+`PIVB_AGENT_SESSION_DIR` and `PIVB_AGENT_SESSION_ID`. The directory contains
+`session.sock`, `session.json` and the selected cloud credential files. A single
+GCP sandbox session retains descriptor v2. AWS, dual-cloud and `--host` sessions
+use descriptor v3, which records the routing mode for the session and each
+delegation's fixed cloud settings. Use `--host` to run a trusted child with
+generated credentials that refer to the actual host helper and socket paths.
+The supervisor sets the credential environment in host mode. The outer launcher
+sets it in sandbox mode.
 
 The child stays in the supervisor's foreground process group, so interactive Codex
 and Claude TUIs retain normal terminal job control. The supervisor forwards
@@ -880,8 +902,8 @@ already obtained by an auth library; those expire within the configured lifetime
 ### ZKA forwarding provider
 
 `forward.sock` is a trusted-host, versioned HTTP-over-Unix-socket API. Its
-current wire version is **3**; strict decoding makes mixed PIVB/ZKA versions fail
-closed with an upgrade-together error. It has four operations:
+GCP wire version is **3**. Strict decoding makes mixed PIVB/ZKA versions fail
+closed with an upgrade-together error. GCP has four operations.
 
 - `GET /v1/policy` returns the card-free provider/issuer, alias bindings, and
   enrolled serial/key-ID pairs so an origin can reject a mismatched claim.
@@ -942,10 +964,12 @@ bound is exactly the two-skew one, so an origin never accepts reuse it did not
 itself configure.
 
 The forwarding socket is not a sandbox capability. A machine launcher exposes
-only the ordinary four agent-session artifacts and passes the ZKA route to
+only the selected agent-session artefacts and passes the ZKA route to
 `agent-session` on the trusted host. The ZKA repository's
 `docs/pivb-credential-bundles.md` specifies claim, takeover, release, and
-stable-route behavior.
+stable-route behaviour. See the [AWS forwarding and multi-cloud startup
+contract](docs/aws-roles-anywhere.md#zka-integration-contract) for the companion
+ZKA changes.
 
 ### Card-free origins
 
@@ -1201,17 +1225,15 @@ while valid host clients keep working.
   that card then fail. **Google has no revocation API for already-issued tokens**;
   they expire naturally within at most twelve hours.
 
-Kernel/root compromise, physical attacks on the YubiKey, and revocation of an
-already-issued Google access token are out of scope. AWS and Azure remain out of
-scope; a future AWS module would need IAM Roles Anywhere and a CA-chained
-certificate (reserved slot `82`), and an Azure module an Entra client assertion in
-slot `83`.
+Kernel/root compromise, physical attacks on the YubiKey, revocation of an
+already-issued Google access token, and Azure support are out of scope. See the
+[AWS signing and credential handling notes](docs/aws-roles-anywhere.md#credential-process).
 
 ## Agent sandboxes
 
 **Raw PIVB, the YubiKey, configuration, and ordinary sockets must remain
-unavailable. A sandbox may receive one explicitly delegated, fixed-alias
-agent-session socket after the complete sandbox acceptance suite passes.**
+unavailable. A sandbox may receive one agent-session socket with an explicitly
+delegated alias for each enabled cloud after the complete acceptance suite passes.**
 
 The machine configuration owns this boundary, not PIVB or the products' inner
 command sandboxes. A same-UID agent passes `SO_PEERCRED` on any socket it can see;
@@ -1223,14 +1245,17 @@ spawned commands and their subprocesses; the outer launcher remains responsible
 for which host Unix capabilities enter that boundary.
 
 The launcher consumes `PIVB_AGENT_SESSION_DIR` only on the host. It creates a
-private read-only `/run/pivb-agent` and binds exactly these paths:
+private read-only `/run/pivb-agent` and binds the shared paths plus each enabled
+cloud’s paths.
 
-| Host source | Sandbox destination |
-|---|---|
-| `$PIVB_AGENT_SESSION_DIR/session.sock` | `/run/pivb-agent/session.sock` |
-| `$PIVB_AGENT_SESSION_DIR/credential.json` | `/run/pivb-agent/credential.json` |
-| `$PIVB_AGENT_SESSION_DIR/session.json` | `/run/pivb-agent/session.json` |
-| dereferenced installed `pivb-agent-subject-token` | `/run/pivb-agent/pivb-agent-subject-token` |
+| Cloud | Host source | Sandbox destination |
+|---|---|---|
+| Shared | `$PIVB_AGENT_SESSION_DIR/session.sock` | `/run/pivb-agent/session.sock` |
+| Shared | `$PIVB_AGENT_SESSION_DIR/session.json` | `/run/pivb-agent/session.json` |
+| GCP | `$PIVB_AGENT_SESSION_DIR/credential.json` | `/run/pivb-agent/credential.json` |
+| GCP | dereferenced installed `pivb-agent-subject-token` | `/run/pivb-agent/pivb-agent-subject-token` |
+| AWS | `$PIVB_AGENT_SESSION_DIR/aws-config` | `/run/pivb-agent/aws-config` |
+| AWS | dereferenced installed `pivb-agent-aws-credentials` | `/run/pivb-agent/pivb-agent-aws-credentials` |
 
 Read-only bind mounts do not prevent `connect(2)` to the `0600` socket. Do not bind
 the helper's parent Nix output or `/run/current-system`; resolve the installed
@@ -1238,14 +1263,14 @@ symlink on the host and bind only the static executable file.
 
 ### Mount and device namespace
 
-- Start from an empty private `/run`; add only the four paths above and unrelated
+- Start from an empty private `/run`; add only the selected paths above and unrelated
   paths the workload genuinely needs.
 - Never bind `$XDG_RUNTIME_DIR/pivb`, `/run/pcscd`, `/dev/bus/usb`, any YubiKey
   device node, the user D-Bus or systemd sockets, Docker/Podman sockets, SSH or GPG
   agent sockets, or a forwarded pivb file descriptor.
 - Use a minimal private `/dev` with no raw USB and no smart-card devices.
 - Hide `~/.config/pivb`, ordinary generated credential files, `~/.config/gcloud`,
-  ADC files, and every application-specific credential cache.
+  `~/.aws`, ADC files, and every application-specific credential cache.
 - Do not expose `/run/current-system` or the Nix store wholesale. Build the sandbox
   package closure explicitly and omit raw pivb.
 - Use a private PID namespace and proc mount, so a same-UID agent cannot inspect or
@@ -1285,13 +1310,16 @@ GPG_AGENT_INFO
 PIVB_AGENT_SESSION_DIR
 ```
 
-After scrubbing inherited credential selection, set exactly:
+After scrubbing inherited credential selection, set the environment for each
+delegated cloud. For GCP, set
 
 ```fish
 set -gx GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES 1
 set -gx GOOGLE_APPLICATION_CREDENTIALS /run/pivb-agent/credential.json
 set -gx CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE /run/pivb-agent/credential.json
 ```
+
+For AWS, apply the [AWS environment contract](docs/aws-roles-anywhere.md#credential-process).
 
 The non-secret `PIVB_AGENT_SESSION_ID` may remain for correlation. A nested launcher
 must reuse the inherited `/run/pivb-agent` or refuse to start; it must never replace
@@ -1318,11 +1346,15 @@ a trusted host client can successfully authenticate:
    the provider condition, and per-alias IAM binding.
 5. Two concurrent sessions for different aliases cannot cross-select or cross-use
    their sockets.
-6. The helper runs with no config, PIVB CLI, PC/SC, YubiKey, gcloud cache, or
-   ordinary credential file visible.
+6. Both static helpers run inside the Claude and Codex Bash tool sandboxes.
+   From the same sandbox, use a GCP client and `aws sts get-caller-identity`
+   concurrently. Verify the exact bind set and that PIVB config, the PIVB CLI,
+   PC/SC, YubiKey devices, gcloud caches and `~/.aws` are hidden.
 7. `command -v pivb` fails; neither `$XDG_RUNTIME_DIR/pivb` nor any control,
    discovery, configuration, STS, IAM Credentials, or access-token endpoint exists.
-8. Interrupting, killing, or crashing the child removes its three generated
+   Compare `ss -ltn` before and during the session on the host and in the
+   sandbox. PIVB must create no TCP listener.
+8. Interrupting, killing, or crashing the child removes its generated
    artifacts; child exit codes and fatal signals propagate after cleanup.
 9. Connecting to host `127.0.0.1`, `::1`, the user-mode-network gateway, and the
    host LAN address reaches no host service.
@@ -1364,7 +1396,7 @@ f. Releasing the claim on the ZKA side purges immediately: `zka workspace
 
 ### Interim operating rule
 
-Until the production launcher implements the four-path bind and every acceptance
+Until the production launcher implements the required bind set and every acceptance
 test above passes, the honest position is unchanged: **do not run an untrusted
 agent sandbox while the pivb service is running.** Do not treat the presence of
 `agent-session` alone as permission to relax this rule.

@@ -21,6 +21,7 @@ import (
 	"github.com/xlfe/pivb/internal/attachment"
 	"github.com/xlfe/pivb/internal/config"
 	"github.com/xlfe/pivb/internal/core"
+	"github.com/xlfe/pivb/internal/forwardapi"
 	"github.com/xlfe/pivb/internal/sessionapi"
 	"github.com/xlfe/pivb/internal/uds"
 	"github.com/xlfe/pivb/internal/wif"
@@ -30,6 +31,9 @@ import (
 const runtimeTarget = "readonly-sa@example-project-id.iam.gserviceaccount.com"
 
 type childInspection struct {
+	AWSConfig          string
+	AWSSettings        map[string]string
+	GCPConfig          string
 	SessionDir         string            `json:"session_dir"`
 	SessionID          string            `json:"session_id"`
 	ProcessGroup       int               `json:"process_group"`
@@ -111,6 +115,18 @@ func TestAgentSessionChild(t *testing.T) {
 	}
 	if json.Unmarshal(credentialData, &credential) != nil {
 		os.Exit(93)
+	}
+	if mode == "dual-host" {
+		inspection.GCPConfig = os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")
+		inspection.AWSSettings = make(map[string]string)
+		for _, key := range []string{"AWS_CONFIG_FILE", "AWS_PROFILE", "AWS_SDK_LOAD_CONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED", "AWS_ACCESS_KEY_ID", "AWS_ENDPOINT_URL_STS"} {
+			inspection.AWSSettings[key] = os.Getenv(key)
+		}
+		aws, err := os.ReadFile(inspection.AWSSettings["AWS_CONFIG_FILE"])
+		if err != nil {
+			os.Exit(98)
+		}
+		inspection.AWSConfig = string(aws)
 	}
 	inspection.CredentialCommand = credential.CredentialSource.Executable.Command
 	inspection.CredentialLifetime = credential.ServiceAccountImpersonation.TokenLifetimeSeconds
@@ -492,6 +508,12 @@ func TestRunRelaysOnlyCapturedIdentityToHostWIF(t *testing.T) {
 	opts := baseOptions(runtimeDir, command, env)
 	opts.WIFSocket = hostSocket
 	opts.RouteSocket = filepath.Join(runtimeDir, "zka-workspace.sock")
+	opts.AuthorizeRoute = func(_ context.Context, bindings []forwardapi.Delegation) error {
+		if len(bindings) != 1 || bindings[0].Alias != "ro" || bindings[0].Cloud != "gcp" {
+			t.Fatalf("startup route bindings = %+v", bindings)
+		}
+		return nil
+	}
 	if err := Run(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -503,5 +525,85 @@ func TestRunRelaysOnlyCapturedIdentityToHostWIF(t *testing.T) {
 	}
 	if fake.request.RouteSocket != opts.RouteSocket {
 		t.Fatalf("trusted route socket = %q, want %q", fake.request.RouteSocket, opts.RouteSocket)
+	}
+}
+
+func TestRunDualCloudHostPaths(t *testing.T) {
+	runtime := shortRuntimeDir(t)
+	bin := t.TempDir()
+	for _, helper := range []string{"pivb-agent-subject-token", "pivb-agent-aws-credentials"} {
+		if err := os.WriteFile(filepath.Join(bin, helper), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	result := filepath.Join(t.TempDir(), "inspection")
+	command, env := childCommand("dual-host", result)
+	opts := baseOptions(runtime, command, append(env, "AWS_ACCESS_KEY_ID=ambient", "AWS_ENDPOINT_URL_STS=ambient"))
+	opts.Alias, opts.SourceLabel = "", ""
+	opts.Host = true
+	opts.Delegations = []Delegation{
+		{Alias: "ro", SourceLabel: "codex:agentic/ro"},
+		{Alias: "aws", SourceLabel: "codex:agentic/aws"},
+	}
+	opts.Config.Aliases["aws"] = config.Alias{Cloud: "aws", DurationS: 3600}
+	if err := Run(opts); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got childInspection
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	socketArg := " --socket " + filepath.Join(got.SessionDir, "session.sock")
+	if got.Descriptor.Version != 3 || len(got.Descriptor.Delegations) != 2 {
+		t.Fatalf("descriptor = %+v", got.Descriptor)
+	}
+	if want := filepath.Join(bin, "pivb-agent-subject-token") + socketArg; got.CredentialCommand != want {
+		t.Fatalf("GCP command = %q, want %q", got.CredentialCommand, want)
+	}
+	if want := "[profile pivb]\ncredential_process = " + filepath.Join(bin, "pivb-agent-aws-credentials") + socketArg + "\n"; got.AWSConfig != want {
+		t.Fatalf("AWS config = %q, want %q", got.AWSConfig, want)
+	}
+	if got.GCPConfig != filepath.Join(got.SessionDir, "credential.json") || got.AWSSettings["AWS_CONFIG_FILE"] != filepath.Join(got.SessionDir, "aws-config") {
+		t.Fatalf("host config environments = %q / %q", got.GCPConfig, got.AWSSettings["AWS_CONFIG_FILE"])
+	}
+	for key, value := range map[string]string{
+		"AWS_PROFILE": "pivb", "AWS_SDK_LOAD_CONFIG": "1", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
+		"AWS_EC2_METADATA_DISABLED": "true", "AWS_ACCESS_KEY_ID": "", "AWS_ENDPOINT_URL_STS": "",
+	} {
+		if got.AWSSettings[key] != value {
+			t.Errorf("%s = %q, want %q", key, got.AWSSettings[key], value)
+		}
+	}
+}
+
+func TestRunRejectsDualCloudRouteBeforeStartingChild(t *testing.T) {
+	runtime := shortRuntimeDir(t)
+	result := filepath.Join(t.TempDir(), "inspection")
+	command, env := childCommand("inspect", result)
+	opts := baseOptions(runtime, command, env)
+	opts.Alias, opts.SourceLabel = "", ""
+	opts.Delegations = []Delegation{
+		{Alias: "ro", SourceLabel: "codex:agentic/ro"},
+		{Alias: "aws", SourceLabel: "codex:agentic/aws"},
+	}
+	opts.Config.Aliases["aws"] = config.Alias{Cloud: "aws", DurationS: 3600}
+	opts.RouteSocket = filepath.Join(runtime, "zka.sock")
+	denied := errors.New("AWS is not authorised")
+	opts.AuthorizeRoute = func(_ context.Context, requested []forwardapi.Delegation) error {
+		if len(requested) != 2 || requested[0].Cloud != "gcp" || requested[1].Cloud != "aws" {
+			t.Fatalf("route did not receive both delegations: %+v", requested)
+		}
+		return denied
+	}
+	if err := Run(opts); !errors.Is(err, denied) {
+		t.Fatalf("startup error = %v", err)
+	}
+	if _, err := os.Stat(result); !os.IsNotExist(err) {
+		t.Fatalf("child inspection exists or could not be checked: %v", err)
 	}
 }

@@ -48,23 +48,23 @@
                 --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.gnupg pkgs.systemd ]}
             '';
           };
-          agentHelper = pkgs.buildGoModule {
-            pname = "pivb-agent-subject-token";
+          buildAgentHelper = name: pkgs.buildGoModule {
+            pname = name;
             inherit version;
             src = source;
             vendorHash = null;
-            subPackages = [ "cmd/pivb-agent-subject-token" ];
+            subPackages = [ "cmd/${name}" ];
             env.CGO_ENABLED = "0";
             doCheck = false; # The main derivation runs the complete module suite.
             nativeBuildInputs = [ pkgs.binutils ];
             preBuild = ''
-              if ! pivb_helper_deps="$(go list -deps ./cmd/pivb-agent-subject-token)"; then
-                echo "failed to inspect pivb-agent-subject-token dependencies" >&2
+              if ! pivb_helper_deps="$(go list -deps ./cmd/${name})"; then
+                echo "failed to inspect ${name} dependencies" >&2
                 exit 1
               fi
               if printf '%s\n' "$pivb_helper_deps" \
-                | grep -Eq '/internal/(config|core|pivsigner|wifapi)$'; then
-                echo "pivb-agent-subject-token acquired a forbidden host dependency" >&2
+                | grep -Eq '/internal/(awsroles|config|core|pivsigner|wifapi)$'; then
+                echo "${name} acquired a forbidden host dependency" >&2
                 exit 1
               fi
             '';
@@ -73,15 +73,17 @@
               "-w"
             ];
             postInstall = ''
-              if readelf -l "$out/bin/pivb-agent-subject-token" | grep -q 'INTERP'; then
-                echo "pivb-agent-subject-token must be a fully static executable" >&2
+              if readelf -l "$out/bin/${name}" | grep -q 'INTERP'; then
+                echo "${name} must be a fully static executable" >&2
                 exit 1
               fi
             '';
           };
+          agentHelper = buildAgentHelper "pivb-agent-subject-token";
+          awsHelper = buildAgentHelper "pivb-agent-aws-credentials";
           pivb = pkgs.symlinkJoin {
             name = "pivb-${version}";
-            paths = [ pivbCore agentHelper ];
+            paths = [ pivbCore agentHelper awsHelper ];
             meta = {
               description = "Touch-gated networkless YubiKey PIV WIF signer for Google Cloud";
               mainProgram = "pivb";
@@ -92,6 +94,7 @@
           default = pivb;
           inherit pivb;
           pivb-agent-subject-token = agentHelper;
+          pivb-agent-aws-credentials = awsHelper;
         });
 
       apps = forAllSystems (system: {

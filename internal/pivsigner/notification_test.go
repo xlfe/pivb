@@ -243,3 +243,43 @@ func testLateSigningSuccess(t *testing.T, timeout bool) {
 		t.Fatalf("completions/dismissals = %d/%d", completions.Load(), dismissals.Load())
 	}
 }
+
+func TestCloudTouchPromptsCompleteIndependently(t *testing.T) {
+	gcp := &touchPrompts{}
+	aws := &touchPrompts{}
+	dismissed := make(chan string, 2)
+	register := func(cloud string, prompts *touchPrompts) {
+		prompts.add(func(success bool) {
+			if success {
+				dismissed <- cloud
+			}
+		})
+	}
+	register("GCP", gcp)
+	register("AWS", aws)
+
+	go gcp.finish(true)
+	select {
+	case got := <-dismissed:
+		if got != "GCP" {
+			t.Fatalf("GCP signing dismissed %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("GCP prompt did not dismiss")
+	}
+	select {
+	case got := <-dismissed:
+		t.Fatalf("another prompt was dismissed: %s", got)
+	default:
+	}
+
+	go aws.finish(true)
+	select {
+	case got := <-dismissed:
+		if got != "AWS" {
+			t.Fatalf("AWS signing dismissed %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("AWS prompt did not dismiss")
+	}
+}

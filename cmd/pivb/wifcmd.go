@@ -124,7 +124,7 @@ func wifCredentialsCommand(configPath string, args []string, stdout io.Writer) e
 		return err
 	}
 	aliasCfg, ok := cfg.Aliases[*alias]
-	if !ok {
+	if !ok || aliasCfg.Cloud == "aws" {
 		return fmt.Errorf("alias %q is not configured", *alias)
 	}
 	data, err := wif.CredentialFile(wif.CredentialFileSpec{

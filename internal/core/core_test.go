@@ -623,7 +623,7 @@ func TestSubjectTokenMintsAnAssertionBoundToTheLiveKey(t *testing.T) {
 		t.Errorf("status.Version = %q, want %q", status.Version, testVersion)
 	}
 
-	wantLabel := "ro → " + roTarget + " (local-wif)"
+	wantLabel := "GCP ro → " + roTarget + " (local-wif)"
 	if len(signer.labels) != 1 || signer.labels[0] != wantLabel {
 		t.Errorf("touch prompt labels = %q, want exactly [%q]", signer.labels, wantLabel)
 	}
@@ -713,7 +713,7 @@ func TestTouchPromptNamesReuseThenValidity(t *testing.T) {
 	startTickClock(plain)
 	unlockOK(t, plain, pinA)
 	mintOK(t, plain, roRequest())
-	if got := plainSigner.snapshotLabels()[0]; got != "ro → "+roTarget+" (local-wif)" {
+	if got := plainSigner.snapshotLabels()[0]; got != "GCP ro → "+roTarget+" (local-wif)" {
 		t.Errorf("default-lifetime touch prompt = %q", got)
 	}
 }
@@ -837,7 +837,7 @@ func TestSubjectTokenValidatesAgentSourceBeforeHardware(t *testing.T) {
 	good := roRequest()
 	good.RequestSource = agentsource.Agent("codex:agentic/ro", "0123456789abcdef0123456789abcdef")
 	mintOK(t, c, good)
-	want := "agent codex · project agentic · role ro\nsession 0123456789ab\ntarget " + roTarget
+	want := "GCP agent codex · project agentic · role ro\nsession 0123456789ab\ntarget " + roTarget
 	if got := signer.labels[len(signer.labels)-1]; got != want {
 		t.Fatalf("agent signing label = %q, want %q", got, want)
 	}

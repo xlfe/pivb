@@ -24,10 +24,10 @@ import (
 	"github.com/xlfe/pivb/internal/agentsource"
 	"github.com/xlfe/pivb/internal/attachment"
 	"github.com/xlfe/pivb/internal/config"
+	"github.com/xlfe/pivb/internal/forwardapi"
 	"github.com/xlfe/pivb/internal/sessionapi"
 	"github.com/xlfe/pivb/internal/tokenapi"
 	"github.com/xlfe/pivb/internal/uds"
-	"github.com/xlfe/pivb/internal/wif"
 	"github.com/xlfe/pivb/internal/wifapi"
 )
 
@@ -47,25 +47,29 @@ const (
 )
 
 type Descriptor struct {
-	Version                 int    `json:"version"`
-	SessionID               string `json:"session_id"`
-	CreatedAt               string `json:"created_at"`
-	Alias                   string `json:"alias"`
-	Target                  string `json:"target"`
-	ExternalAccountAudience string `json:"external_account_audience"`
-	TokenLifetimeSeconds    int    `json:"token_lifetime_seconds"`
-	SourceLabel             string `json:"source_label"`
-	RouteKind               string `json:"route_kind,omitempty"`
-	AttachmentMode          string `json:"attachment_mode"`
-	AttachmentProtocol      int    `json:"attachment_protocol"`
+	Version                 int                   `json:"version"`
+	SessionID               string                `json:"session_id"`
+	CreatedAt               string                `json:"created_at"`
+	Delegations             map[string]Delegation `json:"delegations,omitempty"`
+	Alias                   string                `json:"alias,omitempty"`
+	Target                  string                `json:"target,omitempty"`
+	ExternalAccountAudience string                `json:"external_account_audience,omitempty"`
+	TokenLifetimeSeconds    int                   `json:"token_lifetime_seconds,omitempty"`
+	SourceLabel             string                `json:"source_label,omitempty"`
+	RouteKind               string                `json:"route_kind,omitempty"`
+	AttachmentMode          string                `json:"attachment_mode"`
+	AttachmentProtocol      int                   `json:"attachment_protocol"`
 }
 
 type Options struct {
-	Config      *config.Config
-	Alias       string
-	SourceLabel string
-	WIFSocket   string
-	Attachment  attachment.Context
+	Config         *config.Config
+	Delegations    []Delegation
+	Host           bool
+	AuthorizeRoute func(context.Context, []forwardapi.Delegation) error
+	Alias          string
+	SourceLabel    string
+	WIFSocket      string
+	Attachment     attachment.Context
 	// RouteSocket is the legacy trusted-host spelling retained for callers
 	// while the environment contract moves to Attachment.
 	RouteSocket string
@@ -121,10 +125,6 @@ func Run(opts Options) error {
 	if opts.Config == nil {
 		return errors.New("agent-session requires loaded configuration")
 	}
-	aliasCfg, ok := opts.Config.Aliases[opts.Alias]
-	if !ok {
-		return fmt.Errorf("alias %q is not configured", opts.Alias)
-	}
 	if opts.RouteSocket != "" && !filepath.IsAbs(opts.RouteSocket) {
 		return errors.New("agent-session route socket must be absolute")
 	}
@@ -145,8 +145,23 @@ func Run(opts Options) error {
 	if opts.RuntimeDir == "" || !filepath.IsAbs(opts.RuntimeDir) {
 		return errors.New("XDG_RUNTIME_DIR must be a nonempty absolute path")
 	}
-	if _, _, err := agentsource.Validate(agentsource.Agent(opts.SourceLabel, strings.Repeat("0", agentsource.SessionIDLength)), opts.Alias); err != nil {
-		return fmt.Errorf("invalid --source-label: %w", err)
+	delegations, routeBindings, err := resolveDelegations(opts)
+	if err != nil {
+		return err
+	}
+	if opts.Attachment.RouteRequired() {
+		check := opts.AuthorizeRoute
+		if check == nil {
+			client := forwardapi.NewClient(opts.Attachment.RouteSocket)
+			defer client.HTTP.CloseIdleConnections()
+			check = client.Authorize
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), upstreamTimeout)
+		err := check(ctx, routeBindings)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("authorise routed session delegations: %w", err)
+		}
 	}
 
 	now := time.Now
@@ -185,16 +200,8 @@ func Run(opts Options) error {
 		}
 	}()
 
-	provider := opts.Config.Provider()
-	audience := provider.ExternalAccountAudience()
-	credential, err := wif.AgentCredentialFile(wif.AgentCredentialFileSpec{
-		Provider: provider, Target: aliasCfg.Target, LifetimeSeconds: aliasCfg.LifetimeS,
-	})
-	if err != nil {
+	if err := credentials(opts, delegations, sessionDir); err != nil {
 		return err
-	}
-	if err := writePrivate(filepath.Join(sessionDir, "credential.json"), credential); err != nil {
-		return fmt.Errorf("write agent credential: %w", err)
 	}
 
 	socket := filepath.Join(sessionDir, "session.sock")
@@ -205,16 +212,21 @@ func Run(opts Options) error {
 
 	createdAt := now().UTC()
 	descriptor := Descriptor{
-		Version:                 DescriptorVersion,
-		SessionID:               sessionID,
-		CreatedAt:               createdAt.Format(time.RFC3339),
-		Alias:                   opts.Alias,
-		Target:                  aliasCfg.Target,
-		ExternalAccountAudience: audience,
-		TokenLifetimeSeconds:    aliasCfg.LifetimeS,
-		SourceLabel:             opts.SourceLabel,
-		AttachmentMode:          opts.Attachment.Mode,
-		AttachmentProtocol:      opts.Attachment.Protocol,
+		Version:            DescriptorVersion,
+		SessionID:          sessionID,
+		CreatedAt:          createdAt.Format(time.RFC3339),
+		AttachmentMode:     opts.Attachment.Mode,
+		AttachmentProtocol: opts.Attachment.Protocol,
+	}
+	gcp, hasGCP := delegations["gcp"]
+	aws, hasAWS := delegations["aws"]
+	if hasGCP && !hasAWS && !opts.Host {
+		descriptor.Alias, descriptor.Target = gcp.Alias, gcp.Target
+		descriptor.ExternalAccountAudience, descriptor.TokenLifetimeSeconds = gcp.Audience, gcp.LifetimeS
+		descriptor.SourceLabel = gcp.SourceLabel
+	} else {
+		descriptor.Version = 3
+		descriptor.Delegations = delegations
 	}
 	if opts.Attachment.RouteRequired() {
 		descriptor.RouteKind = "zka-workspace"
@@ -229,17 +241,23 @@ func Run(opts Options) error {
 		return fmt.Errorf("write session descriptor: %w", err)
 	}
 
-	source := agentsource.Agent(opts.SourceLabel, sessionID)
+	relayCtx, cancelRelay := context.WithCancel(context.Background())
+	defer cancelRelay()
 	upstreamClient := wifapi.NewClientWithTimeout(opts.WIFSocket, upstreamTimeout)
 	defer upstreamClient.HTTP.CloseIdleConnections()
-	api := &sessionapi.API{
-		Session: sessionapi.Session{
-			Alias: opts.Alias, Target: aliasCfg.Target,
-			ExternalAccountAudience: audience, Source: source,
-		},
-		Upstream: daemonUpstream{client: upstreamClient, attachment: opts.Attachment},
+	api := &sessionapi.API{}
+	if hasGCP {
+		api.Session = sessionapi.Session{
+			Alias: gcp.Alias, Target: gcp.Target, ExternalAccountAudience: gcp.Audience,
+			Source: agentsource.Agent(gcp.SourceLabel, sessionID),
+		}
+		api.Upstream = daemonUpstream{client: upstreamClient, attachment: opts.Attachment}
 	}
-	relayCtx, cancelRelay := context.WithCancel(context.Background())
+	if hasAWS {
+		cache := &awsCache{ctx: relayCtx, now: now, mint: awsMinter(opts, upstreamClient, aws, sessionID, now)}
+		defer cache.clear()
+		api.AWS = cache.get
+	}
 	relayDone := make(chan error, 1)
 	// The seam takes no uds options: the relay serves one delegated socket and
 	// has no logger of its own to give it.
@@ -265,6 +283,9 @@ func Run(opts Options) error {
 	}
 	cmd.Stderr = stderr
 	cmd.Env = sessionEnvironment(opts.Env, sessionDir, sessionID)
+	if opts.Host {
+		cmd.Env = hostEnvironment(cmd.Env, sessionDir, delegations)
+	}
 	signals := opts.Signals
 	var ownedSignals chan os.Signal
 	if signals == nil {

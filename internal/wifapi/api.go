@@ -1,8 +1,6 @@
 // Package wifapi implements the narrow WIF signing API on the dedicated
-// signing socket. It exposes exactly one operation: mint the configured OIDC
-// subject token for one alias. It accepts no raw bytes, digests, scopes,
-// custom claims, custom audiences, or arbitrary service-account addresses,
-// and its responses contain only the subject token and its expiry.
+// signing socket. It mints configured GCP assertions and signs configured AWS
+// Roles Anywhere CreateSession requests. It accepts no arbitrary signing input.
 package wifapi
 
 import (
@@ -73,6 +71,7 @@ type API struct {
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/subject-token", a.subjectToken)
+	mux.HandleFunc("POST /v1/aws/create-session/sign", a.awsSign)
 	return mux
 }
 

@@ -65,15 +65,21 @@ type Session struct {
 type API struct {
 	Session  Session
 	Upstream Upstream
+	AWS      func(context.Context) (AWSCredentials, error)
 }
 
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/subject-token", a.subjectToken)
+	mux.HandleFunc("POST "+awsPath, a.awsCredentials)
 	return mux
 }
 
 func (a *API) subjectToken(w http.ResponseWriter, r *http.Request) {
+	if a.Upstream == nil {
+		writeError(w, http.StatusForbidden, "GCP is not delegated", tokenapi.CodeEnv, "")
+		return
+	}
 	var req requestWire
 	if err := jsonhttp.Decode(r, &req, maxRequestBody); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error(), tokenapi.CodeEnv, "send the fixed agent-session request shape")

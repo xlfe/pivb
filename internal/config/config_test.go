@@ -498,7 +498,7 @@ func TestLoadRejectsInvalidAliases(t *testing.T) {
 		{"name leading digit", withName("9ro"), []string{"alias name", `"9ro"`}},
 		{"name trailing hyphen", withName("ro-"), []string{"alias name", `"ro-"`}},
 		{"name 33 chars", withName(strings.Repeat("a", 33)), []string{"alias name", strings.Repeat("a", 33)}},
-		{"cloud aws", setString(t, baseConfig(), "cloud", "aws"), []string{`"aliases.ro.cloud"`, "aws"}},
+		{"cloud aws with GCP fields", setString(t, baseConfig(), "cloud", "aws"), []string{`"aliases.ro.target"`}},
 		{"target not an email", setTarget("not-an-email"), []string{`"aliases.ro.target"`}},
 		{"target parts too short", setTarget("x@y.iam.gserviceaccount.com"), []string{`"aliases.ro.target"`}},
 		{"target uppercase", setTarget("Readonly-SA@example-project-id.iam.gserviceaccount.com"), []string{`"aliases.ro.target"`}},
@@ -753,4 +753,18 @@ func TestDefaultPath(t *testing.T) {
 		}
 		wantSubstrings(t, err.Error(), "resolve config home")
 	})
+}
+
+func TestAliasCloudFieldsRejectExplicitZero(t *testing.T) {
+	awsOnly := `piv_slot = "9c"
+[keys.12345678]
+jwk_kid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+[aliases.read]
+cloud = "aws"
+trust_anchor_arn = "arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+profile_arn = "arn:aws:rolesanywhere:us-east-1:123456789012:profile/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+role_arn = "arn:aws:iam::123456789012:role/example"
+`
+	wantSubstrings(t, loadError(t, awsOnly+"assertion_reuse_s = 0\n"), "aliases.read.assertion_reuse_s")
+	wantSubstrings(t, loadError(t, baseConfig()+"\nduration_s = 0\n"), "duration_s")
 }
