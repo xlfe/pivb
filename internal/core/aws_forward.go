@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"errors"
 
 	"github.com/xlfe/pivb/internal/agentsource"
 	"github.com/xlfe/pivb/internal/attachment"
 	"github.com/xlfe/pivb/internal/awsroles"
 	"github.com/xlfe/pivb/internal/forwardapi"
+	"github.com/xlfe/pivb/internal/tokenapi"
 	"github.com/xlfe/pivb/internal/wif"
 )
 
@@ -49,6 +51,12 @@ func (c *Core) RouteAWSSign(ctx context.Context, req AWSRequest) (awsroles.Signe
 		Alias: req.Alias, Binding: binding, RequestSource: source,
 	})
 	if err != nil {
+		var rejected *tokenapi.APIError
+		if errors.As(err, &rejected) {
+			// Route peers handle bearer signing artefacts. Keep their free-text
+			// diagnostics out of the sandbox and daemon logs.
+			return awsroles.SignedRequest{}, safeAWSRouteRejection(rejected)
+		}
 		return awsroles.SignedRequest{}, mapRouteError(err)
 	}
 	card := out.ExpectedCard
@@ -69,4 +77,18 @@ func (c *Core) RouteAWSSign(ctx context.Context, req AWSRequest) (awsroles.Signe
 		return awsroles.SignedRequest{}, routeSecurityError("verify forwarded AWS request: " + err.Error())
 	}
 	return out.Signed, nil
+}
+
+func safeAWSRouteRejection(rejected *tokenapi.APIError) *tokenapi.APIError {
+	message, remedy := "workspace provider refused AWS signing", "check the provider journal and workspace claim"
+	code := rejected.Code
+	switch code {
+	case tokenapi.CodeLocked:
+		message, remedy = "workspace provider is locked", "run pivb unlock on the YubiKey provider host"
+	case tokenapi.CodeTouchTimeout, tokenapi.CodeConfig, tokenapi.CodePIN,
+		tokenapi.CodeSign, tokenapi.CodeUnavailable, tokenapi.CodeRouteRequired, tokenapi.CodeCardFree:
+	default:
+		code = tokenapi.CodeUnavailable
+	}
+	return &tokenapi.APIError{Status: rejected.Status, Code: code, Message: message, Remedy: remedy}
 }

@@ -7,10 +7,13 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -126,9 +129,51 @@ func TestExchangeValidatesAndRedactsResponse(t *testing.T) {
 				if err != nil || got.Version != 1 || got.SessionToken != "token" {
 					t.Fatalf("unexpected credentials or error: %v", err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "redact-this") {
-				t.Fatalf("unexpected rejection: %v", err)
+			} else {
+				var postTouch *ExchangeError
+				if !errors.As(err, &postTouch) || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "redact-this") {
+					t.Fatalf("unexpected rejection: %v", err)
+				}
 			}
 		})
+	}
+}
+
+// The expected full header comes from the independent Python/OpenSSL request
+// dump in testdata/generate-authorization.py, following the AWS signing docs.
+func TestAuthorizationHeaderFixture(t *testing.T) {
+	certificate, err := os.ReadFile("testdata/authorization-leaf.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(certificate)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey, err := os.ReadFile("../wif/testdata/key-a.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ = pem.Decode(privateKey)
+	parsedKey, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2027, time.December, 1, 12, 0, 0, 0, time.UTC)
+	request, err := build(fixtureBinding, cert, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature, err := rsa.SignPKCS1v15(rand.Reader, parsedKey, crypto.SHA256, request.digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/authorization.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := request.authorization(cert, signature); got != string(want) {
+		t.Fatalf("Authorization header = %q, want %q", got, want)
 	}
 }

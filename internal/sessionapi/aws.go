@@ -65,7 +65,7 @@ func FetchAWS(ctx context.Context, socket string) (AWSCredentials, error) {
 		if err := dec.Decode(&failure); err != nil || failure.Code == "" {
 			return out, errors.New("invalid AWS credential error")
 		}
-		return out, &tokenapi.APIError{Status: resp.StatusCode, Code: failure.Code, Message: failure.Error}
+		return out, &tokenapi.APIError{Status: resp.StatusCode, Code: failure.Code, Message: failure.Error, Remedy: failure.Remedy}
 	}
 	if err := dec.Decode(&out); err != nil {
 		return AWSCredentials{}, errors.New("invalid AWS credential response")

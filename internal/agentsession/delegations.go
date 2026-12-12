@@ -183,10 +183,6 @@ func awsMinter(opts Options, client *wifapi.Client, delegation Delegation, sessi
 		})
 		received := now().UTC()
 		if err != nil {
-			var apiErr *tokenapi.APIError
-			if errors.As(err, &apiErr) {
-				return sessionapi.AWSCredentials{}, &tokenapi.APIError{Status: apiErr.Status, Code: apiErr.Code}
-			}
 			return sessionapi.AWSCredentials{}, err
 		}
 		if err := awsroles.VerifyEnrollment(signed, keys[signed.Serial].JWKKid); err != nil {
@@ -196,9 +192,14 @@ func awsMinter(opts Options, client *wifapi.Client, delegation Delegation, sessi
 		if err != nil {
 			var apiErr *tokenapi.APIError
 			if errors.As(err, &apiErr) {
-				return sessionapi.AWSCredentials{}, apiErr
+				return sessionapi.AWSCredentials{}, err
 			}
-			return sessionapi.AWSCredentials{}, &tokenapi.APIError{Status: 502, Code: tokenapi.CodeUnavailable, Message: err.Error()}
+			failure := &tokenapi.APIError{Status: 502, Code: tokenapi.CodeUnavailable, Message: err.Error()}
+			var exchangeErr *awsroles.ExchangeError
+			if errors.As(err, &exchangeErr) {
+				return sessionapi.AWSCredentials{}, &awsroles.ExchangeError{Err: failure}
+			}
+			return sessionapi.AWSCredentials{}, failure
 		}
 		return sessionapi.AWSCredentials{
 			Version: result.Version, AccessKeyId: result.AccessKeyID, SecretAccessKey: result.SecretAccessKey,

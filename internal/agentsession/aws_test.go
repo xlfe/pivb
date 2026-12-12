@@ -2,17 +2,22 @@ package agentsession
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/xlfe/pivb/internal/awsroles"
+	"github.com/xlfe/pivb/internal/config"
 	"github.com/xlfe/pivb/internal/sessionapi"
 	"github.com/xlfe/pivb/internal/tokenapi"
 	"github.com/xlfe/pivb/internal/uds"
+	"github.com/xlfe/pivb/internal/wifapi"
 )
 
 func TestAWSCacheCoalescesColdCalls(t *testing.T) {
@@ -104,5 +109,57 @@ func TestAWSCacheFailedRenewalAndCooldown(t *testing.T) {
 	result, err := cache.get(ctx)
 	if result.AccessKeyId != "" || !errors.Is(err, timeout) {
 		t.Fatalf("served cache at mandatory refresh threshold: %q / %v", result.AccessKeyId, err)
+	}
+}
+
+func TestAWSMinterPreservesDaemonLockDetails(t *testing.T) {
+	const message = "PIN cache is locked"
+	const remedy = "run pivb unlock on the trusted host"
+	client := &wifapi.Client{HTTP: &http.Client{Transport: awsTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(tokenapi.ErrorResponse{Code: tokenapi.CodeLocked, Error: message, Remedy: remedy})
+		return w.Result(), nil
+	})}}
+	mint := awsMinter(Options{Config: &config.Config{}}, client, Delegation{Alias: "test"}, "123", time.Now)
+	_, err := mint(context.Background())
+	var apiErr *tokenapi.APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != tokenapi.CodeLocked || apiErr.Message != message || apiErr.Remedy != remedy {
+		t.Fatalf("daemon lock error lost details: %v", err)
+	}
+}
+
+type awsTestTransport func(*http.Request) (*http.Response, error)
+
+func (f awsTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAWSCacheCoolsDownAfterExchangeFailure(t *testing.T) {
+	for _, code := range []string{tokenapi.CodeUnavailable, "PIVB_AWS_DURATION"} {
+		t.Run(code, func(t *testing.T) {
+			now := time.Now()
+			postTouch := &awsroles.ExchangeError{Err: &tokenapi.APIError{Code: code}}
+			calls := 0
+			cache := &awsCache{ctx: context.Background(), now: func() time.Time { return now },
+				current: sessionapi.AWSCredentials{AccessKeyId: "cached", Expiration: now.Add(11 * time.Minute)},
+				mint: func(context.Context) (sessionapi.AWSCredentials, error) {
+					calls++
+					return sessionapi.AWSCredentials{}, postTouch
+				}}
+			for range 2 {
+				got, err := cache.get(context.Background())
+				if err != nil || got.AccessKeyId != "cached" {
+					t.Fatalf("cache fallback = %q, %v", got.AccessKeyId, err)
+				}
+			}
+			now = now.Add(45 * time.Second)
+			cache.current.Expiration = now.Add(10 * time.Minute)
+			if _, err := cache.get(context.Background()); !errors.Is(err, postTouch) || calls != 1 {
+				t.Fatalf("at threshold: %v, calls %d", err, calls)
+			}
+			now = now.Add(15 * time.Second)
+			if _, err := cache.get(context.Background()); !errors.Is(err, postTouch) || calls != 2 {
+				t.Fatalf("after cooldown: %v, calls %d", err, calls)
+			}
+		})
 	}
 }

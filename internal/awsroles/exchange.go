@@ -44,15 +44,26 @@ var exchangeClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// ExchangeError reports a failed exchange after a signed request was verified.
+type ExchangeError struct{ Err error }
+
+func (e *ExchangeError) Error() string { return e.Err.Error() }
+func (e *ExchangeError) Unwrap() error { return e.Err }
+
 func Exchange(ctx context.Context, b Binding, s SignedRequest, started, received time.Time) (Credentials, error) {
 	return exchange(ctx, exchangeClient, time.Now, b, s, started, received)
 }
 
-func exchange(ctx context.Context, client *http.Client, now func() time.Time, b Binding, s SignedRequest, started, received time.Time) (Credentials, error) {
+func exchange(ctx context.Context, client *http.Client, now func() time.Time, b Binding, s SignedRequest, started, received time.Time) (_ Credentials, resultErr error) {
 	r, cert, err := verify(b, s, started, received)
 	if err != nil {
 		return Credentials{}, err
 	}
+	defer func() {
+		if resultErr != nil {
+			resultErr = &ExchangeError{Err: resultErr}
+		}
+	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+r.host+sessionPath, bytes.NewReader(r.body))
 	if err != nil {
 		return Credentials{}, errors.New("could not construct the Roles Anywhere request")

@@ -122,9 +122,9 @@ of the session. AWS work starts only when a helper requests credentials.
 
 The supervisor reuses credentials with at least 17 minutes left and combines
 concurrent renewals. After a failed renewal it can return the cached credentials
-while more than 10 minutes remain. A touch timeout suppresses new prompts for
-60 seconds. These bounds let a running SDK renew before the cached credentials
-enter its mandatory refresh period.
+while more than 10 minutes remain. A touch timeout or a failed exchange after
+signing suppresses new prompts for 60 seconds. These bounds let a running SDK
+renew before the cached credentials enter its mandatory refresh period.
 
 Scrub these settings before starting a delegated AWS workload. Also remove all
 variables beginning with `AWS_ENDPOINT_URL`.

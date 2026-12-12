@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xlfe/pivb/internal/awsroles"
 	"github.com/xlfe/pivb/internal/sessionapi"
 	"github.com/xlfe/pivb/internal/tokenapi"
 )
@@ -82,7 +83,8 @@ func (c *awsCache) renew(p *pendingAWS) {
 	}
 	now := c.now()
 	var apiErr *tokenapi.APIError
-	if errors.As(err, &apiErr) && apiErr.Code == tokenapi.CodeTouchTimeout {
+	var exchangeErr *awsroles.ExchangeError
+	if errors.As(err, &exchangeErr) || (errors.As(err, &apiErr) && apiErr.Code == tokenapi.CodeTouchTimeout) {
 		c.cooldown = now.Add(time.Minute)
 		c.lastError = err
 	}

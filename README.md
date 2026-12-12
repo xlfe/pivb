@@ -855,7 +855,9 @@ their own labels, so restrict that socket to trusted host processes.
 uses the local card. With a route every delegation uses the same workspace route.
 A managed attachment and an explicitly supplied route must agree. The supervisor
 checks that the workspace claim authorises the complete delegation set before
-starting the child, and each mint checks its current claim. The supervisor
+starting the child, including for routed GCP-only sessions with descriptor v2.
+Upgrade PIVB and ZKA together before launching routed sessions. Each mint
+checks its current claim. The supervisor
 passes the route only to trusted APIs. ZKA may replace the provider behind its
 stable workspace path.
 
