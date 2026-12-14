@@ -1,20 +1,26 @@
 # pivb
 
-`pivb` turns a touch-gated, non-exportable RSA-2048 key in YubiKey PIV slot `9c`
-into Google Cloud credentials through Workload Identity Federation. The daemon is
-a **networkless signer**: it mints short-lived RS256 OIDC subject tokens and
-nothing else. Assertion validity is per-alias configuration — 300 seconds by
-default, up to an hour and never longer than the access token it exists to buy.
-A trusted Google auth library runs `pivb subject-token`, receives the assertion on
-stdout, and performs the STS exchange and service-account impersonation itself.
+`pivb` uses a touch-gated, non-exportable RSA-2048 key in YubiKey PIV slot `9c`
+to obtain credentials through Google Cloud Workload Identity Federation and AWS
+IAM Roles Anywhere.
 
-pivbd never receives, caches, returns, or logs a Google access token, STS response,
-or Google-issued ID token. It has no AF_INET socket, no Google HTTP client, and no
-TCP listener. The state it holds is the cached PIV PIN, the metadata of the last
-signature, and — only where an operator configured [touch-free
-reuse](#touch-free-reuse-and-authorisation-windows) or a ZKA authorisation window —
-the assertions those policies still authorise, in memory, zeroized on every path
-that drops them and never written to disk.
+- **Google Cloud.** The daemon signs short-lived RS256 OIDC subject tokens.
+  A Google auth library can run `pivb subject-token` to get an assertion, then
+  exchange it with Google STS and impersonate the configured service account.
+  Each alias sets the assertion lifetime. It defaults to 300 seconds and
+  cannot exceed one hour or the requested access-token lifetime.
+- **AWS.** The daemon signs a Roles Anywhere `CreateSession` request.
+  The `pivb agent-session` supervisor verifies the signature, sends the request
+  to AWS, and caches the temporary credentials in memory. AWS clients obtain
+  them through `credential_process`. One supervised session can delegate both
+  clouds. [AWS Roles Anywhere setup](docs/aws-roles-anywhere.md)
+
+The daemon has no AF_INET socket, cloud HTTP client, or TCP listener. It never
+receives credentials issued by either cloud. It holds the cached PIV PIN,
+metadata about the last signature, and GCP assertions still authorised by
+[touch-free reuse](#touch-free-reuse-and-authorisation-windows) or a ZKA
+authorisation window. It keeps those assertions only in memory and zeroises them
+when it drops them.
 
 ```text
 trusted app → Google auth library → exec `pivb subject-token --alias ro`
@@ -110,17 +116,20 @@ nix build
 nix develop --command go test ./...
 ```
 
-The flake builds `pivb` with cgo against `pcsclite`, builds
-`pivb-agent-subject-token` separately with `CGO_ENABLED=0` as a fully static
-executable, and installs the user unit at `lib/systemd/user/pivb.service`. Go
-dependencies are vendored so the build is network-independent. For a local
-development build inside `nix develop`:
+The flake builds `pivb` with cgo against `pcsclite` and installs the user unit
+at `lib/systemd/user/pivb.service`. It builds both credential helpers,
+`pivb-agent-subject-token` and `pivb-agent-aws-credentials`, as fully static
+executables with `CGO_ENABLED=0`. The build uses vendored Go dependencies. For a local development build inside `nix develop`, run the following
+command.
 
 ```console
-go build ./cmd/pivb ./cmd/pivb-agent-subject-token
+go build ./cmd/pivb ./cmd/pivb-agent-subject-token ./cmd/pivb-agent-aws-credentials
 ```
 
 ## Configure
+
+The example below configures Google Cloud. For AWS, set up the trust anchor,
+profile and role, then add an AWS alias. [AWS Roles Anywhere setup](docs/aws-roles-anywhere.md#aws-resources-and-alias)
 
 Copy [`config.example.toml`](config.example.toml) to `~/.config/pivb/config.toml`:
 
