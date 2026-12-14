@@ -52,7 +52,10 @@ func testForwardBackend(t *testing.T, maxGrantWindowS int) forwardBackend {
 type stubForwardCore struct {
 	result core.SubjectTokenResult
 	req    core.SubjectTokenRequest
+	noWIF  error
 }
+
+func (s *stubForwardCore) RequireWIF() error { return s.noWIF }
 
 func (s *stubForwardCore) SubjectToken(_ context.Context, req core.SubjectTokenRequest) (core.SubjectTokenResult, error) {
 	s.req = req

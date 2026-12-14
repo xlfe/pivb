@@ -440,6 +440,10 @@ func validateIssuerURI(raw string) error {
 // origin that opens no smart-card connection and refuses card operations.
 func (c *Config) CardFree() bool { return c.Card == CardNone }
 
+// HasWIF reports whether the configuration declares a [wif] provider. Load
+// requires one for any GCP alias, so only an AWS-only configuration lacks it.
+func (c *Config) HasWIF() bool { return c.WIF != (WIF{}) }
+
 // Provider returns the WIF provider identity for audience derivation.
 func (c *Config) Provider() wif.Provider {
 	return wif.Provider{

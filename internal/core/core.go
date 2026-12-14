@@ -556,6 +556,9 @@ func (c *Core) DescribeForwardProvider(ctx context.Context) (forwardapi.Descript
 		return forwardapi.Description{}, &pivsigner.CardFreeError{Operation: "describe a live provider card",
 			Remedy: "create PIVB credential bundles on the provider host that holds the YubiKey"}
 	}
+	if err := c.RequireWIF(); err != nil {
+		return forwardapi.Description{}, err
+	}
 	describer, ok := c.signer.(pivsigner.Describer)
 	if !ok {
 		return forwardapi.Description{}, errors.New("configured signer cannot describe its live card")
@@ -586,6 +589,21 @@ func (c *Core) DescribeForwardProvider(ctx context.Context) (forwardapi.Descript
 		Card:            forwardapi.CardIdentity{Serial: serial, KeyID: kid, SPKIDER: append([]byte(nil), cert.RawSubjectPublicKeyInfo...)},
 		MaxGrantWindowS: int64(c.cfg.MaxGrantWindowS),
 	}, nil
+}
+
+// RequireWIF refuses GCP provider discovery on a host without [wif]. Without
+// it the description would carry an empty issuer and a malformed provider
+// resource. ZKA pins the live card through that description, so routed PIVB
+// needs [wif] on the card provider even for an AWS-only session.
+func (c *Core) RequireWIF() error {
+	if c.cfg.HasWIF() {
+		return nil
+	}
+	return &tokenapi.APIError{
+		Status: 409, Code: tokenapi.CodeConfig,
+		Message: "PIVB has no [wif] configuration; routed PIVB requires [wif] on the card provider, including for AWS-only sessions",
+		Remedy:  "add the fleet [wif] table to this host's PIVB configuration and restart pivb",
+	}
 }
 
 // ForwardPolicy is the card-free half of provider discovery. An origin uses

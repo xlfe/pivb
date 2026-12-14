@@ -19,6 +19,7 @@ import (
 // shape as wifapi's: narrow enough that a test can stand where the card does.
 type forwardCore interface {
 	SubjectToken(context.Context, core.SubjectTokenRequest) (core.SubjectTokenResult, error)
+	RequireWIF() error
 	ForwardPolicy() forwardapi.Policy
 	DescribeForwardProvider(context.Context) (forwardapi.Description, error)
 	InvalidateWorkspace(workspaceID string, maxGeneration uint64) int
@@ -30,6 +31,9 @@ type forwardBackend struct {
 }
 
 func (b forwardBackend) Policy(context.Context) (forwardapi.Policy, *tokenapi.APIError) {
+	if err := b.core.RequireWIF(); err != nil {
+		return forwardapi.Policy{}, mapForwardError(err)
+	}
 	return b.core.ForwardPolicy(), nil
 }
 

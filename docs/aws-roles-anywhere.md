@@ -215,6 +215,13 @@ PIVB keeps the GCP v3 mint and invalidation protocol and adds AWS forwarding
 version 1. The workspace adapter lives in ZKA. Upgrade the ZKA adapter before
 starting a routed session with the new supervisor.
 
+Routed PIVB requires `[wif]` on the card provider, including for an AWS-only
+session, because ZKA pins the live card through `GET /v1/describe`. Without
+`[wif]`, `GET /v1/describe` and `GET /v1/policy` return HTTP 409
+`PIVB_CONFIG` before any card access. `GET /v1/aws/policy` and local AWS
+sessions do not need `[wif]`. A card-free origin that delegates only AWS also
+does not need it.
+
 | Endpoint | Handler | Purpose |
 |---|---|---|
 | `GET /v1/aws/policy` | Provider `forward.sock` | Returns `version`, the AWS `aliases` map, and `enrolled_keys` containing card serial and JWK key ID. |
